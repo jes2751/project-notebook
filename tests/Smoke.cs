@@ -53,11 +53,8 @@ partial class Book {
         LoadProjects();
         string projectId=db.Run("SELECT id FROM project WHERE name='Smoke'").Rows[0][0].ToString();
         projects.SelectedValue=projectId;
-#if STAGE1
-        tabs.SelectTab(tabs.TabPages.Cast<TabPage>().Single(t=>t.Text=="업무"));
-#else
         scheduleView="업무";tabs.SelectTab(tabs.TabPages.Cast<TabPage>().Single(t=>t.Text=="일정"));
-#endif
+
         DriveTaskEditor(false,"선행 작업",false);
         string prerequisite=db.Run("SELECT id FROM item WHERE title='선행 작업'").Rows[0][0].ToString();
         DriveTaskEditor(false,"후속 업무",true);
@@ -77,6 +74,17 @@ partial class Book {
         db.Run("UPDATE item SET review_needed=1,due="+Store.Q(DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"))+" WHERE id=1");
         db.Run("INSERT INTO item(p,kind,title,due,status) VALUES(1,'업무','7일 이내 업무',"+near+",'예정'),(1,'업무','8일 이후 업무',"+far+",'예정')");
         db.Run("INSERT INTO deliverable(id,p,title,stage,scope,target,status) VALUES(1,1,'조립 검토서','CDR','하우징',"+near+",'검토 중'),(2,1,'8일 이후 산출물','TRR','하우징',"+far+",'예정')");
+        db.Run("UPDATE item SET start="+Store.Q(Today)+" WHERE id=2");
+        db.Run("INSERT INTO item(p,kind,title,start,due,status,review_needed,archived) VALUES"+
+            "(1,'업무','나중에 확인할 업무',"+far+","+far+",'진행 중',1,0),"+
+            "(1,'업무','기한 없는 확인 업무',"+Store.Q(Today)+",NULL,'예정',1,0),"+
+            "(1,'업무','완료한 확인 업무',"+near+","+near+",'완료',1,0),"+
+            "(1,'업무','삭제한 확인 업무',"+near+","+near+",'예정',1,1),"+
+            "(1,'이슈','해결한 이슈',"+Store.Q(Today)+","+near+",'해결',0,0),"+
+            "(1,'업무일지','이전 업무일지',"+Store.Q(DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"))+","+near+",'기록',0,0)");
+        db.Run("INSERT INTO deliverable(p,title,stage,scope,target,status) VALUES"+
+            "(1,'지연 산출물','PDR','',"+Store.Q(DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"))+",'작성 중'),"+
+            "(1,'제출한 산출물','CDR','',"+near+",'제출 완료')");
         for(int id=1;id<=3;id++){
             SetArchived("item",id.ToString(),true);
             if(db.Run("SELECT 1 FROM item WHERE archived=1 AND id="+id).Rows.Count!=1)throw new Exception("Archive did not hide item");
@@ -86,21 +94,37 @@ partial class Book {
         SetArchived("deliverable","1",false);
         if(db.Run("SELECT 1 FROM item i JOIN link l ON l.i=i.id JOIN history h ON h.i=i.id WHERE i.archived=0").Rows.Count!=3)throw new Exception("Restore lost links or history");
         RefreshView();
-        if(grid.Rows.Count!=2||summaryDeliverables.Rows.Count!=1)throw new Exception("Summary deadlines do not use the same date window");
+        var expected=new[]{"업무|열해석 검토|지연","업무|7일 이내 업무|마감 예정","업무|나중에 확인할 업무|","업무|기한 없는 확인 업무|","이슈|간섭 확인|","업무일지|기록 예시|"};
+        var actual=grid.Rows.Cast<DataGridViewRow>().Select(row=>row.Cells["유형"].Value+"|"+row.Cells["제목"].Value+"|"+row.Cells["마감"].Value);
+        if(!expected.OrderBy(x=>x).SequenceEqual(actual.OrderBy(x=>x)))throw new Exception("Today rows or types are incorrect: "+String.Join(", ",actual));
+        foreach(string title in new[]{"나중에 확인할 업무","기한 없는 확인 업무"}){
+            var row=grid.Rows.Cast<DataGridViewRow>().Single(candidate=>candidate.Cells["제목"].Value.ToString()==title);
+            if(row.Cells["확인"].Value.ToString()!="확인 필요")throw new Exception("Review flag missing.");
+        }
+        var outputs=summaryDeliverables.Rows.Cast<DataGridViewRow>().Select(row=>row.Cells["유형"].Value+"|"+row.Cells["산출물"].Value+"|"+row.Cells["마감"].Value);
+        if(!outputs.SequenceEqual(new[]{"산출물|지연 산출물|지연","산출물|조립 검토서|마감 예정"}))throw new Exception("Today deliverables are incorrect.");
+        Console.WriteLine("Today includes due work, review work without a near due date, open issues, today's logs and due deliverables.");
         Console.WriteLine("v1.4.0 migration, archive and restore, due-date boundaries passed.");
         Directory.CreateDirectory(Path.Combine(folder,"backups"));
         string backup=Path.Combine(folder,"backups","project-notebook-"+Today+".zip");
-        string older=Path.Combine(folder,"backups","project-notebook-"+DateTime.Today.AddDays(-7).ToString("yyyy-MM-dd")+".zip");
-        File.WriteAllText(older,"old snapshot");
+        Func<int,string> backupDate=days=>Path.Combine(folder,"backups","project-notebook-"+DateTime.Today.AddDays(-days).ToString("yyyy-MM-dd")+".zip");
+        File.WriteAllText(backupDate(60),"old snapshot");
         db.Run("DELETE FROM ver WHERE id=2");
         DailyBackup();
+        if(!File.Exists(backupDate(60)))throw new Exception("A prior backup was removed after a long break.");
+        foreach(int days in new[]{10,20,30,40,50,70})File.WriteAllText(backupDate(days),"snapshot");
+        string olderSameDay=Path.Combine(folder,"backups","project-notebook-"+DateTime.Today.AddDays(-60).ToString("yyyy-MM-dd")+"-090000000-00abc001.zip");
+        File.WriteAllText(olderSameDay,"earlier snapshot");
+        File.SetLastWriteTimeUtc(olderSameDay,DateTime.UtcNow.AddDays(-1));
         db.Run("UPDATE item SET note='same day update' WHERE id=1");
         db.Run("INSERT INTO ver(id,d,n,path,ready) VALUES(2,1,2,'attachments/missing.txt',1)");
         string[] missing;
         string cleanup;
         WriteBackup(out missing,out cleanup);
         if(cleanup!="")throw new Exception(cleanup);
-        if(missing.Length!=1||File.Exists(older)||Directory.GetFiles(Path.Combine(folder,"backups"),"*.zip").Length!=1)throw new Exception("Backup retention or missing-file notice failed");
+        if(missing.Length!=1||File.Exists(backupDate(70))||File.Exists(olderSameDay)||Directory.GetFiles(Path.Combine(folder,"backups"),"*.zip").Length!=7)throw new Exception("Backup retention or missing-file notice failed");
+        foreach(int days in new[]{10,20,30,40,50,60})if(!File.Exists(backupDate(days)))throw new Exception("One of the latest seven backup dates was removed.");
+        Console.WriteLine("Latest seven distinct backup dates retained, including dates older than one week.");
         string recovered=Path.Combine(folder,"recovered");
         using(var file=File.OpenRead(backup))
         using(var zip=new ZipArchive(file,ZipArchiveMode.Read)){
@@ -125,9 +149,12 @@ partial class Book {
         string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
         if(String.IsNullOrEmpty(output))return;
         Directory.CreateDirectory(output);
+        projects.SelectedValue="0";
         foreach(TabPage page in tabs.TabPages){
             tabs.SelectTab(page);
             Application.DoEvents();
+            string expectedPrimary=page.Text=="오늘"||page.Text=="일정"?"업무 추가":page.Text=="기록"?"업무일지 추가":page.Text=="산출물"?"산출물 추가":"파일 추가";
+            if(commands.Controls[0].Text!=expectedPrimary||commands.Controls[commands.Controls.Count-1].Text!="더보기 ▾")throw new Exception("Toolbar order is incorrect on "+page.Text);
             using(var screenshot=new Bitmap(Width,Height)){
                 DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
                 screenshot.Save(Path.Combine(output,page.Text+".png"),ImageFormat.Png);

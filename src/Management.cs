@@ -7,7 +7,7 @@ using System.Linq;
 using System.Windows.Forms;
 
 partial class Book {
-    const string AppVersion="1.7.0";
+    const string AppVersion="1.7.1";
     string scheduleView="업무",recordView="업무일지",fileView="파일·버전";
     readonly ContextMenuStrip viewMenu=new ContextMenuStrip();
     readonly Label emptyHint=new Label{Dock=DockStyle.Bottom,Height=30,Padding=new Padding(8,5,0,0)};
@@ -42,12 +42,19 @@ partial class Book {
         if(section=="일정")AddViewChoice(new[]{"업무","간트"},scheduleView,v=>scheduleView=v);
         if(section=="기록")AddViewChoice(new[]{"업무일지","이슈"},recordView,v=>recordView=v);
         if(section=="자료")AddViewChoice(new[]{"파일·버전","설계 자료실"},fileView,v=>fileView=v);
-        Button(commands,"더보기 ▾",()=>viewMenu.Show(commands,new Point(0,commands.Height)));
         More("프로젝트 이름 변경",()=>ManageProject(false),HasProject);
         More("프로젝트 삭제",()=>ManageProject(true),HasProject);
         More("삭제한 프로젝트 복원",RestoreProject);
         More("백업 용량",ShowBackupSpace);
         More("보관 폴더",()=>Folder(root));
+    }
+
+    void FinishView(){
+        var primary=commands.Controls.OfType<Button>().FirstOrDefault();
+        if(primary!=null)commands.Controls.SetChildIndex(primary,0);
+        Button more=null;
+        more=Button(commands,"더보기 ▾",()=>viewMenu.Show(more,new Point(0,more.Height)));
+        UpdateEmptyHint();
     }
 
     void AddViewChoice(string[] choices,string current,Action<string> select){
@@ -64,7 +71,7 @@ partial class Book {
         if(!empty)return;
         if(Tab=="설계 자료실")emptyHint.Text="자료 추가를 누르거나 탐색기에서 파일을 끌어 놓으세요.";
         else if(!HasProject())emptyHint.Text="상단의 프로젝트 추가를 눌러 시작하세요.";
-        else if(Tab=="종합")emptyHint.Text="표시할 업무 마감이 없습니다. 일정을 확인하거나 업무를 추가하세요.";
+        else if(Tab=="종합")emptyHint.Text="표시할 업무·이슈·일지가 없습니다. 상단에서 새 기록을 추가할 수 있습니다.";
         else if(Tab=="간트")emptyHint.Text="이 기간에 일정이 없습니다. 기간을 이동하거나 일정을 추가하세요.";
         else if(Tab=="파일·버전")emptyHint.Text="파일 추가를 누르거나 파일을 목록에 끌어 놓으세요.";
         else if(Tab=="산출물")emptyHint.Text="산출물 추가를 눌러 목표 제출일을 등록하세요.";
@@ -207,7 +214,7 @@ partial class Book {
 
     void RefreshDeliverableSummary(){
         string today=Store.Q(Today);
-        summaryDeliverables.DataSource=db.Run("SELECT p.name 프로젝트,d.title 산출물,d.stage 단계,d.target 목표제출일,CASE WHEN d.target<"+today+" THEN '지연' WHEN d.target="+today+" THEN '오늘 마감' ELSE '마감 예정' END 마감 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 AND d.status<>'제출 완료' AND "+DueWithinWindow("d.target")+" ORDER BY d.target,d.id");
+        summaryDeliverables.DataSource=db.Run("SELECT p.name 프로젝트,\'산출물\' 유형,d.title 산출물,d.stage 단계,d.target 목표제출일,CASE WHEN d.target<"+today+" THEN '지연' WHEN d.target="+today+" THEN '오늘 마감' ELSE '마감 예정' END 마감 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 AND d.status<>'제출 완료' AND "+DueWithinWindow("d.target")+" ORDER BY d.target,d.id");
         summaryDeliverables.Visible=summaryDeliverables.Rows.Count>0;
     }
 
