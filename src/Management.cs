@@ -7,7 +7,76 @@ using System.Linq;
 using System.Windows.Forms;
 
 partial class Book {
-    const string AppVersion="1.6.1";
+    const string AppVersion="1.7.0";
+    string scheduleView="업무",recordView="업무일지",fileView="파일·버전";
+    readonly ContextMenuStrip viewMenu=new ContextMenuStrip();
+    readonly Label emptyHint=new Label{Dock=DockStyle.Bottom,Height=30,Padding=new Padding(8,5,0,0)};
+
+    void ConfigureScreen(){
+        Controls.Add(emptyHint);emptyHint.BringToFront();
+        grid.ContextMenuStrip=viewMenu;timeline.ContextMenuStrip=viewMenu;
+        grid.MouseDown+=(sender,args)=>{
+            if(args.Button!=MouseButtons.Right)return;
+            var hit=grid.HitTest(args.X,args.Y);
+            if(hit.RowIndex>=0 && hit.ColumnIndex>=0)grid.CurrentCell=grid.Rows[hit.RowIndex].Cells[hit.ColumnIndex];
+        };
+        viewMenu.Opening+=(sender,args)=>{
+            foreach(ToolStripMenuItem entry in viewMenu.Items){
+                var enabled=entry.Tag as Func<bool>;entry.Enabled=enabled==null||enabled();
+            }
+        };
+        grid.CellFormatting+=FormatStatus;
+        summaryDeliverables.CellFormatting+=FormatStatus;
+        FormClosed+=(sender,args)=>viewMenu.Dispose();
+    }
+
+    void More(string text,Action action,Func<bool> enabled=null){
+        var entry=new ToolStripMenuItem(text){Tag=enabled};
+        entry.Click+=(sender,args)=>Guard(action);
+        viewMenu.Items.Add(entry);
+    }
+
+    void BuildViewMenu(){
+        foreach(ToolStripItem entry in viewMenu.Items.Cast<ToolStripItem>().ToArray()){viewMenu.Items.Remove(entry);entry.Dispose();}
+        string section=tabs.SelectedTab==null?"오늘":tabs.SelectedTab.Text;
+        if(section=="일정")AddViewChoice(new[]{"업무","간트"},scheduleView,v=>scheduleView=v);
+        if(section=="기록")AddViewChoice(new[]{"업무일지","이슈"},recordView,v=>recordView=v);
+        if(section=="자료")AddViewChoice(new[]{"파일·버전","설계 자료실"},fileView,v=>fileView=v);
+        Button(commands,"더보기 ▾",()=>viewMenu.Show(commands,new Point(0,commands.Height)));
+        More("프로젝트 이름 변경",()=>ManageProject(false),HasProject);
+        More("프로젝트 삭제",()=>ManageProject(true),HasProject);
+        More("삭제한 프로젝트 복원",RestoreProject);
+        More("백업 용량",ShowBackupSpace);
+        More("보관 폴더",()=>Folder(root));
+    }
+
+    void AddViewChoice(string[] choices,string current,Action<string> select){
+        var choice=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=123};
+        choice.Items.AddRange(choices);
+        choice.SelectedItem=current;
+        choice.SelectedIndexChanged+=(sender,args)=>Guard(()=>{select(choice.Text);RefreshView();});
+        commands.Controls.Add(choice);
+    }
+
+    void UpdateEmptyHint(){
+        bool empty=Tab=="간트"?Convert.ToInt32(timeline.Tag)==0:grid.Rows.Count==0;
+        emptyHint.Visible=empty;
+        if(!empty)return;
+        if(Tab=="설계 자료실")emptyHint.Text="자료 추가를 누르거나 탐색기에서 파일을 끌어 놓으세요.";
+        else if(!HasProject())emptyHint.Text="상단의 프로젝트 추가를 눌러 시작하세요.";
+        else if(Tab=="종합")emptyHint.Text="표시할 업무 마감이 없습니다. 일정을 확인하거나 업무를 추가하세요.";
+        else if(Tab=="간트")emptyHint.Text="이 기간에 일정이 없습니다. 기간을 이동하거나 일정을 추가하세요.";
+        else if(Tab=="파일·버전")emptyHint.Text="파일 추가를 누르거나 파일을 목록에 끌어 놓으세요.";
+        else if(Tab=="산출물")emptyHint.Text="산출물 추가를 눌러 목표 제출일을 등록하세요.";
+        else emptyHint.Text="상단의 추가 버튼을 눌러 첫 기록을 작성하세요.";
+    }
+
+    static void FormatStatus(object sender,DataGridViewCellFormattingEventArgs args){
+        string value=Convert.ToString(args.Value);
+        if(value=="지연"){args.CellStyle.BackColor=Color.MistyRose;args.CellStyle.ForeColor=Color.Maroon;}
+        if(value=="확인 필요"){args.CellStyle.BackColor=Color.Khaki;args.CellStyle.ForeColor=Color.Black;}
+    }
+
 
     void EnsureColumn(string table,string name,string type){
         if(!db.Run("PRAGMA table_info("+table+")").Rows.Cast<DataRow>().Any(r=>r["name"].ToString()==name)){
@@ -26,9 +95,11 @@ partial class Book {
         db.Run("UPDATE project SET archived_name=name,name=char(31)||lower(hex(randomblob(16))) WHERE archived=1 AND archived_name IS NULL");
         ArchiveEmptyDocuments(false);
         ArchiveEmptyDocuments(true);
+        EnsureColumn("item","archived","INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("item","review_needed","INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("item","predecessor","INTEGER REFERENCES item(id)");
         db.Run("CREATE TABLE IF NOT EXISTS deliverable(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),title TEXT NOT NULL,stage TEXT NOT NULL,scope TEXT NOT NULL,target TEXT NOT NULL,status TEXT NOT NULL)");
+        EnsureColumn("deliverable","archived","INTEGER NOT NULL DEFAULT 0");
     }
 
     bool ConfirmRemoval(string message){
@@ -53,14 +124,8 @@ partial class Book {
     void RemoveItem(){
         string id=Store.Q(Selected());
         string name=db.Run("SELECT title FROM item WHERE id="+id).Rows[0][0].ToString();
-        if(!ConfirmRemoval("‘"+name+"’ 기록과 변경 이력을 삭제할까요? 첨부·참고자료 연결을 해제하고, 이 기록을 선행 작업으로 지정한 업무의 연결도 해제합니다. 파일은 보관됩니다."))return;
-        db.Transaction(()=>{
-            db.Run("DELETE FROM link WHERE i="+id);
-            db.Run("DELETE FROM ref_link WHERE i="+id);
-            db.Run("DELETE FROM history WHERE i="+id);
-            db.Run("UPDATE item SET predecessor=NULL WHERE predecessor="+id);
-            db.Run("DELETE FROM item WHERE id="+id);
-        });
+        if(!ConfirmRemoval("‘"+name+"’를 목록에서 삭제할까요? 복원하면 파일·참고자료 연결, 변경 이력과 선행 작업 관계가 다시 표시됩니다."))return;
+        SetArchived("item",id,true);
         RefreshView();
     }
 
@@ -141,17 +206,17 @@ partial class Book {
     };
 
     void RefreshDeliverableSummary(){
-        string today=Store.Q(Today), limit=Store.Q(DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"));
-        summaryDeliverables.DataSource=db.Run("SELECT p.name 프로젝트,d.title 산출물,d.stage 단계,d.target 목표제출일,CASE WHEN d.target<"+today+" THEN '지연' WHEN d.target="+today+" THEN '오늘 마감' ELSE '마감 예정' END 마감 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.status<>'제출 완료' AND d.target<>'' AND d.target<="+limit+" ORDER BY d.target,d.id");
+        string today=Store.Q(Today);
+        summaryDeliverables.DataSource=db.Run("SELECT p.name 프로젝트,d.title 산출물,d.stage 단계,d.target 목표제출일,CASE WHEN d.target<"+today+" THEN '지연' WHEN d.target="+today+" THEN '오늘 마감' ELSE '마감 예정' END 마감 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 AND d.status<>'제출 완료' AND "+DueWithinWindow("d.target")+" ORDER BY d.target,d.id");
         summaryDeliverables.Visible=summaryDeliverables.Rows.Count>0;
     }
 
     void ShowDeliverables(){
         Cmd("산출물 추가",()=>EditDeliverable(false),HasProject);
-        Cmd("산출물 수정",()=>EditDeliverable(true),HasRow);
-        Cmd("산출물 삭제",RemoveDeliverable,HasRow);
-        grid.DataSource=db.Run("SELECT d.id ID,p.name 프로젝트,d.title 산출물,d.stage 단계,d.scope 조립체,d.target 목표제출일,d.status 상태,CASE WHEN d.target<"+Store.Q(Today)+" AND d.status<>'제출 완료' THEN '지연' ELSE '' END 지연 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" ORDER BY d.target,d.id");
-        if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;
+        More("산출물 수정",()=>EditDeliverable(true),HasRow);
+        More("산출물 삭제",RemoveDeliverable,HasRow);More("삭제한 산출물 복원",()=>RestoreRecord(true));
+        grid.DataSource=db.Run("SELECT d.id ID,p.name 프로젝트,d.title 산출물,d.stage 단계,d.scope 조립체,d.target 목표제출일,d.status 상태,CASE WHEN d.target<"+Store.Q(Today)+" AND d.status<>'제출 완료' THEN '지연' ELSE '' END 지연 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 ORDER BY d.target,d.id");
+        if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;UpdateEmptyHint();
     }
 
     void EditDeliverable(bool existing){
@@ -173,13 +238,30 @@ partial class Book {
     void RemoveDeliverable(){
         string id=Store.Q(Selected());
         if(ConfirmRemoval("선택한 산출물과 목표 제출일을 삭제할까요?")){
-            db.Run("DELETE FROM deliverable WHERE id="+id);
+            SetArchived("deliverable",id,true);
             RefreshView();
         }
     }
 
+    static string DueWithinWindow(string column){
+        return column+"<>'' AND "+column+"<="+Store.Q(DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"));
+    }
+
+    void SetArchived(string table,string quotedId,bool archived){
+        db.Run("UPDATE "+table+" SET archived="+(archived?"1":"0")+" WHERE id="+quotedId);
+    }
+
+    void RestoreRecord(bool deliverable){
+        string table=deliverable?"deliverable":"item";
+        string kinds=deliverable?"":Tab=="종합"?" AND r.kind='업무'":" AND r.kind="+Store.Q(Tab);
+        string id=Pick("복원할 "+(deliverable?"산출물":"기록"),Options("SELECT r.id||' · '||p.name||' / '||r.title FROM "+table+" r JOIN project p ON p.id=r.p WHERE r.archived=1 AND "+Filter("p.id")+kinds+" ORDER BY r.id DESC"));
+        if(id==null)return;
+        SetArchived(table,Store.Q(id),false);
+        RefreshView();
+    }
+
     DataTable PredecessorChoices(string p,string current){
-        return db.Run("SELECT CAST(id AS TEXT) AS id,title||' (#'||id||')' AS name FROM item WHERE kind='업무' AND p="+Store.Q(p)+" AND id<>"+Store.Q(current??""));
+        return db.Run("SELECT CAST(id AS TEXT) AS id,title||CASE WHEN archived=1 THEN ' (삭제됨)' ELSE '' END||' (#'||id||')' AS name FROM item WHERE kind='업무' AND p="+Store.Q(p)+" AND id<>"+Store.Q(current??"")+" AND (archived=0 OR id=(SELECT predecessor FROM item WHERE id="+Store.Q(current??"")+"))");
     }
 
     bool ValidPredecessor(string p,string current,string predecessor){
