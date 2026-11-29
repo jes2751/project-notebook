@@ -7,7 +7,7 @@ using System.Linq;
 using System.Windows.Forms;
 
 partial class Book {
-    const string AppVersion="1.6.0";
+    const string AppVersion="1.6.1";
 
     void EnsureColumn(string table,string name,string type){
         if(!db.Run("PRAGMA table_info("+table+")").Rows.Cast<DataRow>().Any(r=>r["name"].ToString()==name)){
@@ -20,6 +20,12 @@ partial class Book {
         EnsureColumn("project","archived","INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("ver","archived","INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("ref_ver","archived","INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("project","archived_name","TEXT");
+        EnsureColumn("doc","archived_name","TEXT");
+        EnsureColumn("ref_doc","archived_name","TEXT");
+        db.Run("UPDATE project SET archived_name=name,name=char(31)||lower(hex(randomblob(16))) WHERE archived=1 AND archived_name IS NULL");
+        ArchiveEmptyDocuments(false);
+        ArchiveEmptyDocuments(true);
         EnsureColumn("item","review_needed","INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("item","predecessor","INTEGER REFERENCES item(id)");
         db.Run("CREATE TABLE IF NOT EXISTS deliverable(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),title TEXT NOT NULL,stage TEXT NOT NULL,scope TEXT NOT NULL,target TEXT NOT NULL,status TEXT NOT NULL)");
@@ -35,11 +41,11 @@ partial class Book {
         string name=db.Run("SELECT name FROM project WHERE id="+key).Rows[0][0].ToString();
         if(remove){
             if(!ConfirmRemoval("프로젝트 ‘"+name+"’를 목록에서 삭제할까요? 업무·산출물·파일 기록은 함께 숨겨집니다. 연결 기록과 보관 파일은 DB와 저장 폴더에 보존됩니다."))return;
-            db.Run("UPDATE project SET archived=1 WHERE id="+key);
+            db.Run("UPDATE project SET archived=1,archived_name=name,name=char(31)||lower(hex(randomblob(16))) WHERE id="+key);
         }else{
             var entry=Ask("프로젝트 이름 변경",new[]{"프로젝트명"},new[]{name});
             if(entry==null)return;
-            db.Run("UPDATE project SET name="+Store.Q(entry["프로젝트명"])+" WHERE id="+key);
+            db.Run("UPDATE project SET name="+Store.Q(AvailableName("project","name","1=1",entry["프로젝트명"],key,false))+" WHERE id="+key);
         }
         LoadProjects();RefreshView();
     }
@@ -63,12 +69,12 @@ partial class Book {
         string name=entry[library?"title":"name"].ToString(),doc=Store.Q(entry["d"].ToString());
         if(remove){
             string id=Store.Q(entry["id"].ToString());
-            string versions=library?"ref_ver":"ver",links=library?"ref_link":"link";
+            string versions=library?"ref_ver":"ver";
             bool reservation=!library&&entry["ready"].ToString()=="0";
-            if(!ConfirmRemoval("‘"+name+"’의 선택한 "+(reservation?"ZIP 예약":"버전")+"을 삭제할까요? 연결을 해제하고 목록에서 숨깁니다. 저장된 파일은 보관됩니다."))return;
+            if(!ConfirmRemoval("‘"+name+"’의 선택한 "+(reservation?"ZIP 예약":"버전")+"을 삭제할까요? 목록과 연결 기록에서 숨기며, 복원하면 기존 연결도 다시 표시됩니다."))return;
             db.Transaction(()=>{
-                db.Run("DELETE FROM "+links+" WHERE v="+id);
                 db.Run("UPDATE "+versions+" SET archived=1 WHERE id="+id);
+                ArchiveEmptyDocuments(library);
             });
         }else{
             var answer=Ask("문서 이름 변경 · 모든 버전에 적용",new[]{"제목"},new[]{name});
@@ -80,6 +86,64 @@ partial class Book {
             db.Run(library?"UPDATE ref_doc SET title="+title+" WHERE id="+doc:"UPDATE doc SET name="+title+" WHERE id="+doc);
         }
         RefreshView();
+    }
+
+    void ArchiveEmptyDocuments(bool library){
+        string docs=library?"ref_doc":"doc",versions=library?"ref_ver":"ver",name=library?"title":"name";
+        db.Run("UPDATE "+docs+" SET archived_name="+name+","+name+"=char(31)||lower(hex(randomblob(16))) WHERE archived_name IS NULL AND EXISTS(SELECT 1 FROM "+versions+" WHERE d="+docs+".id) AND NOT EXISTS(SELECT 1 FROM "+versions+" WHERE d="+docs+".id AND archived=0)");
+    }
+
+    string AvailableName(string table,string column,string scope,string name,string exceptId,bool restore){
+        string preferred=name;
+        int suffix=1;
+        while(db.Run("SELECT 1 FROM "+table+" WHERE "+column+"="+Store.Q(name)+" COLLATE NOCASE AND ("+scope+") AND id<>"+exceptId).Rows.Count>0){
+            if(!restore)throw new InputNotice("같은 이름이 이미 있습니다. 다른 이름을 입력하세요.");
+            name=preferred+" (복원 "+suffix++ +")";
+        }
+        return name;
+    }
+
+    void RestoreProject(){
+        string selected=Pick("복원할 프로젝트",Options("SELECT id||' · '||archived_name FROM project WHERE archived=1 ORDER BY archived_name,id"));
+        if(selected==null)return;
+        string id=Store.Q(selected);
+        string original=db.Run("SELECT archived_name FROM project WHERE id="+id).Rows[0][0].ToString();
+        string name=AvailableName("project","name","archived=0",original,id,true);
+        db.Run("UPDATE project SET archived=0,archived_name=NULL,name="+Store.Q(name)+" WHERE id="+id);
+        LoadProjects();projects.SelectedValue=selected;RefreshView();
+        MessageBox.Show(this,"프로젝트를 복원했습니다.\n"+name,"복원");
+    }
+
+    void RestoreFile(bool library){
+        string docs=library?"ref_doc":"doc",versions=library?"ref_ver":"ver",nameColumn=library?"title":"name";
+        string joins=" FROM "+versions+" v JOIN "+docs+" d ON d.id=v.d"+(library?"":" JOIN project p ON p.id=d.p");
+        string scope=library?"1=1":Filter("p.id");
+        string label="COALESCE(d.archived_name,d."+nameColumn+")";
+        string selected=Pick("복원할 파일 버전 또는 예약",Options("SELECT v.id||' · '||"+(library?"":"p.name||' / '||")+label+"||' · '||printf('V%03d',v.n)"+joins+" WHERE v.archived=1 AND "+scope+" ORDER BY v.id DESC"));
+        if(selected==null)return;
+        string id=Store.Q(selected);
+        var row=db.Run("SELECT d.id, d.archived_name,"+label+(library?"":",d.p")+joins+" WHERE v.id="+id).Rows[0];
+        string doc=Store.Q(row[0].ToString()),name=row[2].ToString();
+        if(row[1].ToString()!=""){
+            name=AvailableName(docs,nameColumn,library?"1=1":"p="+Store.Q(row[3].ToString()),name,doc,true);
+        }
+        db.Transaction(()=>{
+            db.Run("UPDATE "+docs+" SET "+nameColumn+"="+Store.Q(name)+",archived_name=NULL WHERE id="+doc);
+            db.Run("UPDATE "+versions+" SET archived=0 WHERE id="+id);
+        });
+        RefreshView();
+        MessageBox.Show(this,"버전을 복원했습니다.\n"+name,"복원");
+    }
+
+    readonly DataGridView summaryDeliverables=new DataGridView{
+        Dock=DockStyle.Bottom,Height=158,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,
+        AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,BackgroundColor=Color.White,Visible=false
+    };
+
+    void RefreshDeliverableSummary(){
+        string today=Store.Q(Today), limit=Store.Q(DateTime.Today.AddDays(7).ToString("yyyy-MM-dd"));
+        summaryDeliverables.DataSource=db.Run("SELECT p.name 프로젝트,d.title 산출물,d.stage 단계,d.target 목표제출일,CASE WHEN d.target<"+today+" THEN '지연' WHEN d.target="+today+" THEN '오늘 마감' ELSE '마감 예정' END 마감 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.status<>'제출 완료' AND d.target<>'' AND d.target<="+limit+" ORDER BY d.target,d.id");
+        summaryDeliverables.Visible=summaryDeliverables.Rows.Count>0;
     }
 
     void ShowDeliverables(){
@@ -115,7 +179,7 @@ partial class Book {
     }
 
     DataTable PredecessorChoices(string p,string current){
-        return db.Run("SELECT '' id,'없음' name UNION ALL SELECT CAST(id AS TEXT),title||' (#'||id||')' FROM item WHERE kind='업무' AND p="+Store.Q(p)+" AND id<>"+Store.Q(current??""));
+        return db.Run("SELECT CAST(id AS TEXT) AS id,title||' (#'||id||')' AS name FROM item WHERE kind='업무' AND p="+Store.Q(p)+" AND id<>"+Store.Q(current??""));
     }
 
     bool ValidPredecessor(string p,string current,string predecessor){
