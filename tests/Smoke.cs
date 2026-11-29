@@ -70,7 +70,7 @@ partial class Book {
         if(saved["title"].ToString()!="수정한 업무"||saved["predecessor"].ToString()!=prerequisite)throw new Exception("Edit: title was not updated or predecessor changed.");
     }
 
-    void VerifyLegacyAndRestore(string folder){
+    internal void VerifyLegacyAndRestore(string folder){
         if(db.Run("SELECT 1 FROM item WHERE title='열해석 검토' AND archived=0").Rows.Count!=1)throw new Exception("Legacy row missing");
         if(File.ReadAllText(Abs("attachments/legacy.txt"))!="v1.4.0 attachment")throw new Exception("Legacy attachment changed");
         string near=Store.Q(DateTime.Today.AddDays(7).ToString("yyyy-MM-dd")),far=Store.Q(DateTime.Today.AddDays(8).ToString("yyyy-MM-dd"));
@@ -121,7 +121,7 @@ partial class Book {
         Console.WriteLine("Same-day backup replacement, retention, missing-file handling and restore passed.");
     }
 
-    void CaptureViews(){
+    internal void CaptureViews(){
         string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
         if(String.IsNullOrEmpty(output))return;
         Directory.CreateDirectory(output);
