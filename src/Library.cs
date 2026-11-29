@@ -12,16 +12,16 @@ partial class Book {
         db.Run("create table if not exists ref_doc(id integer primary key,title text not null,category text,number text,publisher text,tags text); create table if not exists ref_ver(id integer primary key,d integer not null references ref_doc(id),n integer not null,rev text,issued text,stamp text,path text not null unique,unique(d,n)); create table if not exists ref_link(v integer not null references ref_ver(id),i integer not null references item(id),primary key(v,i));");
     }
     void ShowLibrary(){
-        Cmd("자료 등록",()=>AddReference(false));Cmd("선택 자료에 새 판 추가",()=>AddReference(true),HasRow);
+        Cmd("자료 추가",()=>AddReference(false));More("선택 자료에 새 판 추가",()=>AddReference(true),HasRow);
         var box=new TextBox{Width=170,Text=libQuery};commands.Controls.Add(box);
         Action search=()=>{libQuery=box.Text.Trim();LibraryRows();};Cmd("검색",search);
         box.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Guard(search);}};
-        Cmd("전체 보기",()=>{box.Text="";search();});Cmd("상세·사용처",LibraryDetails,HasRow);Cmd("종류 변경",()=>ChangeType(true),HasRow);Cmd("이름 변경",()=>ManageFile(true,false),HasRow);Cmd("버전 삭제",()=>ManageFile(true,true),HasRow);Cmd("삭제한 자료 복원",()=>RestoreFile(true));Cmd("파일 위치",LibraryFile,HasRow);
+        Cmd("전체 보기",()=>{box.Text="";search();});More("상세·사용처",LibraryDetails,HasRow);More("종류 변경",()=>ChangeType(true),HasRow);More("이름 변경",()=>ManageFile(true,false),HasRow);More("버전 삭제",()=>ManageFile(true,true),HasRow);More("삭제한 자료 복원",()=>RestoreFile(true));More("파일 위치",LibraryFile,HasRow);
         LibraryRows();
     }
     void LibraryRows(){
         grid.DataSource=FileList("select v.id ID,d.title 자료명,d.category 문서종류,v.path 파일형식,d.number 문서번호,d.publisher 발행처,printf('V%03d',v.n) 등록순번,v.rev 공식개정,v.issued 발행일,d.tags 태그,v.stamp 등록일시 from ref_ver v join ref_doc d on d.id=v.d where v.archived=0 and instr(lower(d.title||' '||d.number||' '||d.tags||' '||d.publisher||' '||d.category||' '||v.rev),lower("+Store.Q(libQuery)+"))>0 order by d.title,d.id,v.n desc");
-        if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;
+        if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;UpdateEmptyHint();
     }
     DataRow RefRow(){return db.Run("select v.*,d.title from ref_ver v join ref_doc d on v.d=d.id where v.id="+Selected()).Rows[0];}
     void AddReference(bool revision,string source=null,string caption=null){

@@ -7,7 +7,76 @@ using System.Linq;
 using System.Windows.Forms;
 
 partial class Book {
-    const string AppVersion="1.6.1";
+    const string AppVersion="1.7.0";
+    string scheduleView="업무",recordView="업무일지",fileView="파일·버전";
+    readonly ContextMenuStrip viewMenu=new ContextMenuStrip();
+    readonly Label emptyHint=new Label{Dock=DockStyle.Bottom,Height=30,Padding=new Padding(8,5,0,0)};
+
+    void ConfigureScreen(){
+        Controls.Add(emptyHint);emptyHint.BringToFront();
+        grid.ContextMenuStrip=viewMenu;timeline.ContextMenuStrip=viewMenu;
+        grid.MouseDown+=(sender,args)=>{
+            if(args.Button!=MouseButtons.Right)return;
+            var hit=grid.HitTest(args.X,args.Y);
+            if(hit.RowIndex>=0 && hit.ColumnIndex>=0)grid.CurrentCell=grid.Rows[hit.RowIndex].Cells[hit.ColumnIndex];
+        };
+        viewMenu.Opening+=(sender,args)=>{
+            foreach(ToolStripMenuItem entry in viewMenu.Items){
+                var enabled=entry.Tag as Func<bool>;entry.Enabled=enabled==null||enabled();
+            }
+        };
+        grid.CellFormatting+=FormatStatus;
+        summaryDeliverables.CellFormatting+=FormatStatus;
+        FormClosed+=(sender,args)=>viewMenu.Dispose();
+    }
+
+    void More(string text,Action action,Func<bool> enabled=null){
+        var entry=new ToolStripMenuItem(text){Tag=enabled};
+        entry.Click+=(sender,args)=>Guard(action);
+        viewMenu.Items.Add(entry);
+    }
+
+    void BuildViewMenu(){
+        foreach(ToolStripItem entry in viewMenu.Items.Cast<ToolStripItem>().ToArray()){viewMenu.Items.Remove(entry);entry.Dispose();}
+        string section=tabs.SelectedTab==null?"오늘":tabs.SelectedTab.Text;
+        if(section=="일정")AddViewChoice(new[]{"업무","간트"},scheduleView,v=>scheduleView=v);
+        if(section=="기록")AddViewChoice(new[]{"업무일지","이슈"},recordView,v=>recordView=v);
+        if(section=="자료")AddViewChoice(new[]{"파일·버전","설계 자료실"},fileView,v=>fileView=v);
+        Button(commands,"더보기 ▾",()=>viewMenu.Show(commands,new Point(0,commands.Height)));
+        More("프로젝트 이름 변경",()=>ManageProject(false),HasProject);
+        More("프로젝트 삭제",()=>ManageProject(true),HasProject);
+        More("삭제한 프로젝트 복원",RestoreProject);
+        More("백업 용량",ShowBackupSpace);
+        More("보관 폴더",()=>Folder(root));
+    }
+
+    void AddViewChoice(string[] choices,string current,Action<string> select){
+        var choice=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=123};
+        choice.Items.AddRange(choices);
+        choice.SelectedItem=current;
+        choice.SelectedIndexChanged+=(sender,args)=>Guard(()=>{select(choice.Text);RefreshView();});
+        commands.Controls.Add(choice);
+    }
+
+    void UpdateEmptyHint(){
+        bool empty=Tab=="간트"?Convert.ToInt32(timeline.Tag)==0:grid.Rows.Count==0;
+        emptyHint.Visible=empty;
+        if(!empty)return;
+        if(Tab=="설계 자료실")emptyHint.Text="자료 추가를 누르거나 탐색기에서 파일을 끌어 놓으세요.";
+        else if(!HasProject())emptyHint.Text="상단의 프로젝트 추가를 눌러 시작하세요.";
+        else if(Tab=="종합")emptyHint.Text="표시할 업무 마감이 없습니다. 일정을 확인하거나 업무를 추가하세요.";
+        else if(Tab=="간트")emptyHint.Text="이 기간에 일정이 없습니다. 기간을 이동하거나 일정을 추가하세요.";
+        else if(Tab=="파일·버전")emptyHint.Text="파일 추가를 누르거나 파일을 목록에 끌어 놓으세요.";
+        else if(Tab=="산출물")emptyHint.Text="산출물 추가를 눌러 목표 제출일을 등록하세요.";
+        else emptyHint.Text="상단의 추가 버튼을 눌러 첫 기록을 작성하세요.";
+    }
+
+    static void FormatStatus(object sender,DataGridViewCellFormattingEventArgs args){
+        string value=Convert.ToString(args.Value);
+        if(value=="지연"){args.CellStyle.BackColor=Color.MistyRose;args.CellStyle.ForeColor=Color.Maroon;}
+        if(value=="확인 필요"){args.CellStyle.BackColor=Color.Khaki;args.CellStyle.ForeColor=Color.Black;}
+    }
+
 
     void EnsureColumn(string table,string name,string type){
         if(!db.Run("PRAGMA table_info("+table+")").Rows.Cast<DataRow>().Any(r=>r["name"].ToString()==name)){
@@ -144,10 +213,10 @@ partial class Book {
 
     void ShowDeliverables(){
         Cmd("산출물 추가",()=>EditDeliverable(false),HasProject);
-        Cmd("산출물 수정",()=>EditDeliverable(true),HasRow);
-        Cmd("산출물 삭제",RemoveDeliverable,HasRow);Cmd("삭제한 산출물 복원",()=>RestoreRecord(true));
+        More("산출물 수정",()=>EditDeliverable(true),HasRow);
+        More("산출물 삭제",RemoveDeliverable,HasRow);More("삭제한 산출물 복원",()=>RestoreRecord(true));
         grid.DataSource=db.Run("SELECT d.id ID,p.name 프로젝트,d.title 산출물,d.stage 단계,d.scope 조립체,d.target 목표제출일,d.status 상태,CASE WHEN d.target<"+Store.Q(Today)+" AND d.status<>'제출 완료' THEN '지연' ELSE '' END 지연 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 ORDER BY d.target,d.id");
-        if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;
+        if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;UpdateEmptyHint();
     }
 
     void EditDeliverable(bool existing){
