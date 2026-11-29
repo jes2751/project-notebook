@@ -1,0 +1,13 @@
+data/
+attachments/
+자료실/
+*.db
+*.db-*
+*.sqlite*
+*.exe
+*.dll
+*.log
+*.zip
+.vs/
+bin/
+obj/
