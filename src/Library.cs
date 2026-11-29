@@ -24,13 +24,13 @@ partial class Book {
         if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;
     }
     DataRow RefRow(){return db.Run("select v.*,d.title from ref_ver v join ref_doc d on v.d=d.id where v.id="+Selected()).Rows[0];}
-    void AddReference(bool revision){
+    void AddReference(bool revision,string source=null,string caption=null){
         string doc=revision?RefRow()["d"].ToString():null;var fields=revision?new[]{"공식 개정","발행일 (선택)"}:new[]{"자료명","분류","문서번호","발행처","태그","공식 개정","발행일 (선택)"};
         var categories=new[]{"규격·표준","부품 데이터시트","설계 가이드","시험·해석 자료","사내 양식","기타"};
-        var a=Ask(revision?"선택한 자료의 새 판 등록":"공통 설계 자료 등록",fields,fields.Select(k=>k=="분류"?categories[0]:"").ToArray(),new Dictionary<string,string[]>{{"분류",categories}});
+        var a=Ask(revision?"선택한 자료의 새 판 등록":(caption??"공통 설계 자료 등록"),fields,fields.Select(k=>k=="분류"?categories[0]:k=="자료명"&&source!=null?Path.GetFileNameWithoutExtension(source):"").ToArray(),new Dictionary<string,string[]>{{"분류",categories}});
         if(a==null)return;if(!revision)Need(a["자료명"]);
         using(var dialog=new OpenFileDialog{Title="보관할 파일 선택"}){
-            if(dialog.ShowDialog()!=DialogResult.OK)return;
+            if(source==null){if(dialog.ShowDialog()!=DialogResult.OK)return;source=dialog.FileName;}
             string created=null;db.Run("begin immediate");
             try{
                 if(!revision){
@@ -38,9 +38,9 @@ partial class Book {
                     doc=db.Run("select last_insert_rowid()").Rows[0][0].ToString();
                 }
                 int n=Convert.ToInt32(db.Run("select coalesce(max(n),0)+1 from ref_ver where d="+doc).Rows[0][0]);
-                string rel=Path.Combine("자료실","R"+doc,"V"+n.ToString("000"),Path.GetFileName(dialog.FileName));
+                string rel=Path.Combine("자료실","R"+doc,"V"+n.ToString("000"),Path.GetFileName(source));
                 string dst=Path.Combine(root,rel);Directory.CreateDirectory(Path.GetDirectoryName(dst));
-                using(var input=File.OpenRead(dialog.FileName))using(var output=new FileStream(dst,FileMode.CreateNew,FileAccess.Write,FileShare.None)){created=dst;input.CopyTo(output);}
+                using(var input=File.OpenRead(source))using(var output=new FileStream(dst,FileMode.CreateNew,FileAccess.Write,FileShare.None)){created=dst;input.CopyTo(output);}
                 db.Run("insert into ref_ver(d,n,rev,issued,stamp,path) values("+doc+","+n+","+Store.Q(a["공식 개정"])+","+Store.Q(a["발행일 (선택)"])+","+Store.Q(Stamp)+","+Store.Q(rel)+");commit;");created=null;
             }catch{try{db.Run("rollback");}catch{}if(created!=null)File.Delete(created);throw;}
         }
