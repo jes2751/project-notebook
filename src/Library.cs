@@ -16,17 +16,17 @@ partial class Book {
         var box=new TextBox{Width=170,Text=libQuery};commands.Controls.Add(box);
         Action search=()=>{libQuery=box.Text.Trim();LibraryRows();};Cmd("검색",search);
         box.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Guard(search);}};
-        Cmd("전체 보기",()=>{box.Text="";search();});Cmd("상세·사용처",LibraryDetails,HasRow);Cmd("파일 위치",LibraryFile,HasRow);
+        Cmd("전체 보기",()=>{box.Text="";search();});Cmd("상세·사용처",LibraryDetails,HasRow);Cmd("종류 변경",()=>ChangeType(true),HasRow);Cmd("파일 위치",LibraryFile,HasRow);
         LibraryRows();
     }
     void LibraryRows(){
-        grid.DataSource=db.Run("select v.id ID,d.title 자료명,d.category 분류,d.number 문서번호,d.publisher 발행처,printf('V%03d',v.n) 등록순번,v.rev 공식개정,v.issued 발행일,d.tags 태그,v.stamp 등록일시 from ref_ver v join ref_doc d on d.id=v.d where instr(lower(d.title||' '||d.number||' '||d.tags||' '||d.publisher||' '||d.category||' '||v.rev),lower("+Store.Q(libQuery)+"))>0 order by d.title,d.id,v.n desc");
+        grid.DataSource=FileList("select v.id ID,d.title 자료명,d.category 문서종류,v.path 파일형식,d.number 문서번호,d.publisher 발행처,printf('V%03d',v.n) 등록순번,v.rev 공식개정,v.issued 발행일,d.tags 태그,v.stamp 등록일시 from ref_ver v join ref_doc d on d.id=v.d where instr(lower(d.title||' '||d.number||' '||d.tags||' '||d.publisher||' '||d.category||' '||v.rev),lower("+Store.Q(libQuery)+"))>0 order by d.title,d.id,v.n desc");
         if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;
     }
     DataRow RefRow(){return db.Run("select v.*,d.title from ref_ver v join ref_doc d on v.d=d.id where v.id="+Selected()).Rows[0];}
     void AddReference(bool revision,string source=null,string caption=null){
         string doc=revision?RefRow()["d"].ToString():null;var fields=revision?new[]{"공식 개정","발행일 (선택)"}:new[]{"자료명","분류","문서번호","발행처","태그","공식 개정","발행일 (선택)"};
-        var categories=new[]{"규격·표준","부품 데이터시트","설계 가이드","시험·해석 자료","사내 양식","기타"};
+        var categories=DocTypes;
         var a=Ask(revision?"선택한 자료의 새 판 등록":(caption??"공통 설계 자료 등록"),fields,fields.Select(k=>k=="분류"?categories[0]:k=="자료명"&&source!=null?Path.GetFileNameWithoutExtension(source):"").ToArray(),new Dictionary<string,string[]>{{"분류",categories}});
         if(a==null)return;if(!revision)Need(a["자료명"]);
         using(var dialog=new OpenFileDialog{Title="보관할 파일 선택"}){
