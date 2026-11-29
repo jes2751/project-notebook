@@ -12,11 +12,11 @@ partial class Book {
         db.Run("begin; create table if not exists ref_doc(id integer primary key,title text not null,category text,number text,publisher text,tags text); create table if not exists ref_ver(id integer primary key,d integer not null references ref_doc(id),n integer not null,rev text,issued text,stamp text,path text not null unique,unique(d,n)); create table if not exists ref_link(v integer not null references ref_ver(id),i integer not null references item(id),primary key(v,i)); commit;");
     }
     void ShowLibrary(){
-        Cmd("자료 등록",()=>AddReference(false));Cmd("선택 자료에 새 판 추가",()=>AddReference(true));
+        Cmd("자료 등록",()=>AddReference(false));Cmd("선택 자료에 새 판 추가",()=>AddReference(true),HasRow);
         var box=new TextBox{Width=170,Text=libQuery};commands.Controls.Add(box);
         Action search=()=>{libQuery=box.Text.Trim();LibraryRows();};Cmd("검색",search);
         box.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Guard(search);}};
-        Cmd("전체 보기",()=>{box.Text="";search();});Cmd("상세·사용처",LibraryDetails);Cmd("파일 위치",LibraryFile);
+        Cmd("전체 보기",()=>{box.Text="";search();});Cmd("상세·사용처",LibraryDetails,HasRow);Cmd("파일 위치",LibraryFile,HasRow);
         LibraryRows();
     }
     void LibraryRows(){
