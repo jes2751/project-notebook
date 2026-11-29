@@ -16,7 +16,7 @@ partial class Book {
         var box=new TextBox{Width=170,Text=libQuery};commands.Controls.Add(box);
         Action search=()=>{libQuery=box.Text.Trim();LibraryRows();};Cmd("검색",search);
         box.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Guard(search);}};
-        Cmd("전체 보기",()=>{box.Text="";search();});Cmd("상세·사용처",LibraryDetails,HasRow);Cmd("종류 변경",()=>ChangeType(true),HasRow);Cmd("이름 변경",()=>ManageFile(true,false),HasRow);Cmd("버전 삭제",()=>ManageFile(true,true),HasRow);Cmd("파일 위치",LibraryFile,HasRow);
+        Cmd("전체 보기",()=>{box.Text="";search();});Cmd("상세·사용처",LibraryDetails,HasRow);Cmd("종류 변경",()=>ChangeType(true),HasRow);Cmd("이름 변경",()=>ManageFile(true,false),HasRow);Cmd("버전 삭제",()=>ManageFile(true,true),HasRow);Cmd("삭제한 자료 복원",()=>RestoreFile(true));Cmd("파일 위치",LibraryFile,HasRow);
         LibraryRows();
     }
     void LibraryRows(){

@@ -1,0 +1,26 @@
+name: Windows smoke test
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Notebook.exe and run task editor smoke test
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $refs = @('System.dll','System.Core.dll','System.Data.dll','System.Drawing.dll','System.Windows.Forms.dll','System.IO.Compression.dll') | ForEach-Object { '/reference:' + $_ }
+          $sources = @('src\Notebook.cs','src\Library.cs','src\Editor.cs','src\Management.cs')
+          & $csc /nologo /target:winexe /platform:anycpu /out:Notebook.exe @refs @sources
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $csc /nologo /target:exe /platform:anycpu /main:Smoke /out:Smoke.exe @refs @sources 'tests\Smoke.cs'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\Smoke.exe
+          exit $LASTEXITCODE
