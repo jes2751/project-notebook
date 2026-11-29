@@ -1,0 +1,36 @@
+﻿using System;
+using System.Data;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Windows.Forms;
+
+partial class Book {
+    Dictionary<string,string> TaskForm(string kind,bool editing,ref string pid,string[] keys,string[] values,string[] states){
+        using(var form=new Form{Text=kind+(editing?" 수정":" 추가"),Font=Font,StartPosition=FormStartPosition.CenterParent,Size=new Size(680,690),MinimumSize=new Size(490,420),KeyPreview=true}){
+            var body=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(18)};
+            var rows=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,ColumnCount=2,GrowStyle=TableLayoutPanelGrowStyle.AddRows};
+            rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            body.Controls.Add(rows);
+            Action<string,Control> add=(name,c)=>{int i=rows.RowCount++;rows.RowStyles.Add(new RowStyle(SizeType.AutoSize));rows.Controls.Add(new Label{Text=name,AutoSize=true,Padding=new Padding(0,6,0,0)},0,i);c.Dock=DockStyle.Top;c.Margin=new Padding(3,3,3,7);rows.Controls.Add(c,1,i);};
+            var pick=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Enabled=!editing,DisplayMember="name",ValueMember="id"};
+            pick.DataSource=db.Run("select cast(id as text) id,name from project order by name");add("프로젝트",pick);
+            var title=new TextBox{Text=values[0]};add("제목 *",title);
+            var note=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Height=95,Text=values[8]};add(kind=="업무일지"?"수행 내용":"내용 · 다음 조치",note);
+            Func<string,DateTimePicker> date=v=>new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd",Value=DateTime.Parse(v)};
+            var first=date(values[3]);var last=date(values[4]);add("시작일",first);add("마감일",last);
+            first.ValueChanged+=(s,e)=>{if(last.Value.Date<first.Value.Date)last.Value=first.Value.Date;};
+            Func<string[],string,ComboBox> combo=(opts,v)=>{var c=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};c.Items.AddRange(opts);c.SelectedItem=v;if(c.SelectedIndex<0)c.SelectedIndex=0;return c;};
+            var status=combo(states,values[5]);add("상태",status);
+            var more=new CheckBox{Text="단계·조립체·담당·우선순위",AutoSize=true,Checked=editing};add("상세 항목",more);
+            int boundary=rows.RowCount;
+            var stage=combo(new[]{"SRR","PDR","CDR","TRR","기타"},values[1]);var scope=new TextBox{Text=values[2]};var owner=new TextBox{Text=values[6]};var priority=combo(new[]{"높음","보통","낮음"},values[7]);
+            add("검토 단계",stage);add("조립체 / 산출물",scope);add("담당",owner);add("우선순위",priority);
+            Action toggle=()=>{foreach(Control c in rows.Controls)if(rows.GetRow(c)>=boundary)c.Visible=more.Checked;};more.CheckedChanged+=(s,e)=>toggle();toggle();
+            var foot=new FlowLayoutPanel{Dock=DockStyle.Bottom,FlowDirection=FlowDirection.RightToLeft,Height=52,Padding=new Padding(8)};var save=new Button{Text="저장 (Ctrl+Enter)",AutoSize=true};var cancel=new Button{Text="취소",DialogResult=DialogResult.Cancel};foot.Controls.Add(save);foot.Controls.Add(cancel);form.CancelButton=cancel;
+            save.Click+=(s,e)=>{if(pick.SelectedValue==null){MessageBox.Show(form,"등록할 프로젝트를 선택하세요.");pick.Focus();return;}if(String.IsNullOrWhiteSpace(title.Text)){title.Focus();MessageBox.Show(form,"업무 제목을 입력하세요.");return;}if(last.Value.Date<first.Value.Date){last.Focus();MessageBox.Show(form,"마감일을 시작일 이후로 지정하세요.");return;}form.DialogResult=DialogResult.OK;};
+            form.KeyDown+=(s,e)=>{if(e.Control&&e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;save.PerformClick();}};
+            form.Controls.Add(body);form.Controls.Add(foot);string initial=pid;form.Shown+=(s,e)=>{if(initial!="0")pick.SelectedValue=initial;else if(pick.Items.Count>1)pick.SelectedIndex=-1;if(pick.SelectedIndex<0)pick.Focus();else{title.Focus();title.SelectAll();}};if(form.ShowDialog(this)!=DialogResult.OK)return null;pid=pick.SelectedValue.ToString();
+            string[] result={title.Text.Trim(),stage.Text,scope.Text.Trim(),first.Value.ToString("yyyy-MM-dd"),last.Value.ToString("yyyy-MM-dd"),status.Text,owner.Text.Trim(),priority.Text,note.Text.Trim()};var mapped=new Dictionary<string,string>();for(int i=0;i<keys.Length;i++)mapped[keys[i]]=result[i];return mapped;
+        }
+    }
+}
