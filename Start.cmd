@@ -1,7 +1,7 @@
 @echo off
 setlocal
 pushd "%~dp0" || exit /b 1
-if exist Notebook.exe if exist data\build-1.4.0.ok goto run
+if exist Notebook.exe if exist data\build-1.4.1.ok goto run
 set "compiler=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%compiler%" set "compiler=%SystemRoot%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
 if not exist "%compiler%" goto missing
@@ -10,7 +10,7 @@ if errorlevel 1 goto failed
 move /y Notebook.build.exe Notebook.exe >nul
 if errorlevel 1 goto failed
 if not exist data mkdir data
-type nul > data\build-1.4.0.ok
+type nul > data\build-1.4.1.ok
 :run
 start "" "%~dp0Notebook.exe"
 popd

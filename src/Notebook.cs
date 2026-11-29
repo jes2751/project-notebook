@@ -20,7 +20,44 @@ class Store : IDisposable {
     static string Utf(IntPtr p){if(p==IntPtr.Zero)return "";int n=0;while(Marshal.ReadByte(p,n)!=0)n++;byte[] b=new byte[n];Marshal.Copy(p,b,0,n);return Encoding.UTF8.GetString(b);}
     public static string Q(string s){return "'"+(s??"").Replace("\0","").Replace("'","''")+"'";}
     public Store(string path){if(sqlite3_open16(path,out db)!=0)throw new IOException("업무 DB를 열 수 없습니다.");Run("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000; CREATE TABLE IF NOT EXISTS project(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),kind TEXT NOT NULL,title TEXT NOT NULL,stage TEXT,start TEXT,due TEXT,status TEXT,note TEXT,scope TEXT,owner TEXT,priority TEXT); CREATE TABLE IF NOT EXISTS doc(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),name TEXT NOT NULL,UNIQUE(p,name)); CREATE TABLE IF NOT EXISTS ver(id INTEGER PRIMARY KEY,d INTEGER NOT NULL REFERENCES doc(id),n INTEGER NOT NULL,path TEXT NOT NULL UNIQUE,rev TEXT,memo TEXT,stamp TEXT,ready INTEGER DEFAULT 0,size INTEGER DEFAULT 0,UNIQUE(d,n)); CREATE TABLE IF NOT EXISTS link(v INTEGER REFERENCES ver(id),i INTEGER REFERENCES item(id),PRIMARY KEY(v,i)); CREATE TABLE IF NOT EXISTS history(i INTEGER REFERENCES item(id),stamp TEXT,change TEXT);");}
-    public DataTable Run(string sql){var t=new DataTable();Callback cb=delegate(IntPtr _,int n,IntPtr vals,IntPtr names){if(t.Columns.Count==0)for(int i=0;i<n;i++)t.Columns.Add(Utf(Marshal.ReadIntPtr(names,i*IntPtr.Size)));var row=t.NewRow();for(int i=0;i<n;i++)row[i]=Utf(Marshal.ReadIntPtr(vals,i*IntPtr.Size));t.Rows.Add(row);return 0;};IntPtr err;if(sqlite3_exec(db,Encoding.UTF8.GetBytes(sql+"\0"),cb,IntPtr.Zero,out err)!=0){string m=Utf(err);sqlite3_free(err);throw new Exception(m);}return t;}
+    public DataTable Run(string sql){if(db==IntPtr.Zero)throw new IOException("업무 DB가 닫혔습니다. 프로그램을 다시 열어 주세요.");var t=new DataTable();Callback cb=delegate(IntPtr _,int n,IntPtr vals,IntPtr names){if(t.Columns.Count==0)for(int i=0;i<n;i++)t.Columns.Add(Utf(Marshal.ReadIntPtr(names,i*IntPtr.Size)));var row=t.NewRow();for(int i=0;i<n;i++)row[i]=Utf(Marshal.ReadIntPtr(vals,i*IntPtr.Size));t.Rows.Add(row);return 0;};IntPtr err;if(sqlite3_exec(db,Encoding.UTF8.GetBytes(sql+"\0"),cb,IntPtr.Zero,out err)!=0){string m=Utf(err);sqlite3_free(err);throw new Exception(m);}return t;}
+    [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_backup_init(IntPtr target, string targetSchema, IntPtr source, string sourceSchema);
+    [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_backup_step(IntPtr backup, int pages);
+    [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_backup_finish(IntPtr backup);
+    [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_get_autocommit(IntPtr connection);
+
+    public void Transaction(Action write){
+        Run("BEGIN IMMEDIATE");
+        try{
+            write();
+            Run("COMMIT");
+        }catch(Exception saveError){
+            try{
+                if(sqlite3_get_autocommit(db)==0)Run("ROLLBACK");
+            }catch(Exception rollbackError){
+                Dispose();
+                throw new AggregateException("저장 취소에 실패했습니다. 프로그램을 닫고 다시 열어 주세요.",saveError,rollbackError);
+            }
+            throw;
+        }
+    }
+
+    public void Snapshot(string path){
+        if(db==IntPtr.Zero)throw new IOException("업무 DB가 닫혀 있어 백업할 수 없습니다.");
+        IntPtr target;
+        int open=sqlite3_open16(path,out target);
+        try{
+            if(open!=0)throw new IOException("백업 DB를 열 수 없습니다. SQLite 오류 "+open);
+            IntPtr backup=sqlite3_backup_init(target,"main",db,"main");
+            if(backup==IntPtr.Zero)throw new IOException("SQLite 백업 초기화에 실패했습니다.");
+            int step;
+            int finish;
+            try{step=sqlite3_backup_step(backup,-1);}
+            finally{finish=sqlite3_backup_finish(backup);}
+            if(step!=101||finish!=0)throw new IOException("SQLite 백업에 실패했습니다. 코드 "+step+" / "+finish);
+        }finally{if(target!=IntPtr.Zero)sqlite3_close(target);}
+    }
+
     public void Dispose(){if(db!=IntPtr.Zero){sqlite3_close(db);db=IntPtr.Zero;}}
 }
 partial class Book : Form {
@@ -28,9 +65,47 @@ partial class Book : Form {
     string Tab {get{var page=tabs.SelectedTab;return page==null?"종합":page.Text;}} string Project {get{return projects.SelectedValue==null?"0":projects.SelectedValue.ToString();}} string Filter(string col){return Project=="0"?"1=1":col+"="+Store.Q(Project);}
     static string Today {get{return DateTime.Today.ToString("yyyy-MM-dd");}}static string Stamp {get{return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");}}
     class InputNotice:Exception{public InputNotice(string text):base(text){}}
-    static void Guard(Action a){try{a();}catch(InputNotice e){MessageBox.Show(e.Message,"입력 안내");}catch(Exception e){string message=e.Message;try{string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","error.log");File.AppendAllText(path,DateTime.Now.ToString("s")+" v1.4.0 "+e.ToString()+Environment.NewLine,Encoding.UTF8);message+="\n\n오류 기록: "+path;}catch(IOException){}catch(UnauthorizedAccessException){}MessageBox.Show(message,"업무수첩",MessageBoxButtons.OK,MessageBoxIcon.Information);}}
-    public Book(string dir){root=dir;Directory.CreateDirectory(Path.Combine(root,"data"));db=new Store(Path.Combine(root,"data","workbook.db"));InitLibrary();if(!db.Run("pragma table_info(doc)").Rows.Cast<DataRow>().Any(r=>Convert.ToString(r["name"])=="category"))db.Run("alter table doc add column category text not null default '미분류'");Text="프로젝트 업무수첩 1.4.0";Size=new Size(1210,760);MinimumSize=new Size(800,520);Font=new Font("Malgun Gothic",10);StartPosition=FormStartPosition.CenterScreen;
-        var top=new FlowLayoutPanel{Dock=DockStyle.Top,Height=54,Padding=new Padding(8),BackColor=Color.FromArgb(219,236,231)};top.Controls.Add(new Label{Text="프로젝트",AutoSize=true,Padding=new Padding(0,5,0,0)});projects.Width=265;projects.DropDownStyle=ComboBoxStyle.DropDownList;top.Controls.Add(projects);Button(top,"프로젝트 추가",NewProject);Button(top,"보관 폴더",()=>Folder(root));tabs.Dock=DockStyle.Top;tabs.Height=36;foreach(var n in new[]{"종합","간트","업무","업무일지","이슈","파일·버전","설계 자료실"})tabs.TabPages.Add(n);commands.Dock=DockStyle.Top;commands.Height=75;commands.AutoScroll=true;grid.Dock=DockStyle.Fill;grid.ReadOnly=true;grid.AllowUserToAddRows=false;grid.SelectionMode=DataGridViewSelectionMode.FullRowSelect;grid.MultiSelect=false;grid.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.DisplayedCells;grid.BackgroundColor=Color.White;grid.RowHeadersVisible=false;grid.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(242,247,248);timeline.Dock=DockStyle.Fill;timeline.AutoScroll=true;Controls.Add(grid);Controls.Add(timeline);Controls.Add(commands);Controls.Add(tabs);Controls.Add(top);var dropHint=new Label{Dock=DockStyle.Bottom,Height=26,Padding=new Padding(8,3,0,0),Text="파일 등록: 탐색기에서 목록으로 끌어 놓으세요. 업무 행에 놓으면 해당 기록에 첨부됩니다."};Controls.Add(dropHint);dropHint.BringToFront();tabs.SelectedIndexChanged+=(sender,args)=>dropHint.Visible=Tab!="간트";InstallFileDrop();projects.SelectedIndexChanged+=(a,b)=>{if(!refreshing)Guard(RefreshView);};tabs.SelectedIndexChanged+=(a,b)=>Guard(RefreshView);grid.SelectionChanged+=(a,b)=>UpdateCommands();grid.DataBindingComplete+=(a,b)=>UpdateCommands();grid.RowTemplate.Height=30;grid.KeyDown+=(sender,e)=>{if(e.KeyCode==Keys.Enter&&HasRow()&&Tab!="설계 자료실"&&Tab!="파일·버전"){e.Handled=true;e.SuppressKeyPress=true;Guard(()=>EditItem(true));}};grid.CellDoubleClick+=(a,b)=>{if(b.RowIndex>=0)Guard(()=>{if(Tab=="설계 자료실")LibraryDetails();else if(Tab=="파일·버전")Details();else EditItem(true);});};FormClosing+=(a,b)=>ready=false;FormClosed+=(a,b)=>db.Dispose();Shown+=(a,b)=>Guard(()=>{LoadProjects();tabs.SelectedIndex=0;ready=true;RefreshView();});}
+    static void Guard(Action a){try{a();}catch(InputNotice e){MessageBox.Show(e.Message,"입력 안내");}catch(Exception e){string message=e.Message;try{string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","error.log");File.AppendAllText(path,DateTime.Now.ToString("s")+" v1.4.1 "+e.ToString()+Environment.NewLine,Encoding.UTF8);message+="\n\n오류 기록: "+path;}catch(IOException){}catch(UnauthorizedAccessException){}MessageBox.Show(message,"업무수첩",MessageBoxButtons.OK,MessageBoxIcon.Information);}}
+    public Book(string dir){root=dir;Directory.CreateDirectory(Path.Combine(root,"data"));db=new Store(Path.Combine(root,"data","workbook.db"));InitLibrary();if(!db.Run("pragma table_info(doc)").Rows.Cast<DataRow>().Any(r=>Convert.ToString(r["name"])=="category"))db.Run("alter table doc add column category text not null default '미분류'");Text="프로젝트 업무수첩 1.4.1";Size=new Size(1210,760);MinimumSize=new Size(800,520);Font=new Font("Malgun Gothic",10);StartPosition=FormStartPosition.CenterScreen;
+        var top=new FlowLayoutPanel{Dock=DockStyle.Top,Height=54,Padding=new Padding(8),BackColor=Color.FromArgb(219,236,231)};top.Controls.Add(new Label{Text="프로젝트",AutoSize=true,Padding=new Padding(0,5,0,0)});projects.Width=265;projects.DropDownStyle=ComboBoxStyle.DropDownList;top.Controls.Add(projects);Button(top,"프로젝트 추가",NewProject);Button(top,"보관 폴더",()=>Folder(root));tabs.Dock=DockStyle.Top;tabs.Height=36;foreach(var n in new[]{"종합","간트","업무","업무일지","이슈","파일·버전","설계 자료실"})tabs.TabPages.Add(n);commands.Dock=DockStyle.Top;commands.Height=75;commands.AutoScroll=true;grid.Dock=DockStyle.Fill;grid.ReadOnly=true;grid.AllowUserToAddRows=false;grid.SelectionMode=DataGridViewSelectionMode.FullRowSelect;grid.MultiSelect=false;grid.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.DisplayedCells;grid.BackgroundColor=Color.White;grid.RowHeadersVisible=false;grid.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(242,247,248);timeline.Dock=DockStyle.Fill;timeline.AutoScroll=true;Controls.Add(grid);Controls.Add(timeline);Controls.Add(commands);Controls.Add(tabs);Controls.Add(top);var dropHint=new Label{Dock=DockStyle.Bottom,Height=26,Padding=new Padding(8,3,0,0),Text="파일 등록: 탐색기에서 목록으로 끌어 놓으세요. 업무 행에 놓으면 해당 기록에 첨부됩니다."};Controls.Add(dropHint);dropHint.BringToFront();tabs.SelectedIndexChanged+=(sender,args)=>dropHint.Visible=Tab!="간트";InstallFileDrop();projects.SelectedIndexChanged+=(a,b)=>{if(!refreshing)Guard(RefreshView);};tabs.SelectedIndexChanged+=(a,b)=>Guard(RefreshView);grid.SelectionChanged+=(a,b)=>UpdateCommands();grid.DataBindingComplete+=(a,b)=>UpdateCommands();grid.RowTemplate.Height=30;grid.KeyDown+=(sender,e)=>{if(e.KeyCode==Keys.Enter&&HasRow()&&Tab!="설계 자료실"&&Tab!="파일·버전"){e.Handled=true;e.SuppressKeyPress=true;Guard(()=>EditItem(true));}};grid.CellDoubleClick+=(a,b)=>{if(b.RowIndex>=0)Guard(()=>{if(Tab=="설계 자료실")LibraryDetails();else if(Tab=="파일·버전")Details();else EditItem(true);});};FormClosing+=(a,b)=>{if(ready)Guard(DailyBackup);ready=false;};FormClosed+=(a,b)=>db.Dispose();Shown+=(a,b)=>Guard(()=>{LoadProjects();tabs.SelectedIndex=0;ready=true;RefreshView();});}
+    void DailyBackup(){
+        string folder=Path.Combine(root,"backups");
+        Directory.CreateDirectory(folder);
+        string archive=Path.Combine(folder,"project-notebook-"+Today+".zip");
+        if(File.Exists(archive))return;
+        string temp=Path.Combine(folder,Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try{
+            string snapshot=Path.Combine(temp,"workbook.db"), pending=Path.Combine(temp,"backup.zip");
+            db.Snapshot(snapshot);
+            foreach(DataRow document in db.Run("select path from ver where ready=1 union all select path from ref_ver").Rows){
+                if(!File.Exists(Path.Combine(root,document[0].ToString())))throw new IOException("백업할 첨부파일이 없습니다. "+document[0]);
+            }
+            using(var file=new FileStream(pending,FileMode.CreateNew))
+            using(var zip=new ZipArchive(file,ZipArchiveMode.Create)){
+                AddBackupFile(zip,snapshot,"data/workbook.db");
+                foreach(string name in new[]{"attachments","자료실"}){
+                    string source=Path.Combine(root,name);
+                    if(!Directory.Exists(source))continue;
+                    foreach(string path in Directory.EnumerateFiles(source,"*",SearchOption.AllDirectories)){
+                        AddBackupFile(zip,path,name+"/"+path.Substring(source.Length+1).Replace('\\','/'));
+                    }
+                }
+            }
+            File.Move(pending,archive);
+        }catch(Exception e){
+            throw new IOException("자동 백업에 실패했습니다. "+e.Message,e);
+        }finally{
+            try{Directory.Delete(temp,true);}catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+    static void AddBackupFile(ZipArchive zip,string path,string name){
+        using(var source=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var target=zip.CreateEntry(name,CompressionLevel.NoCompression).Open()){
+            source.CopyTo(target);
+        }
+    }
+
     static void Folder(string path){Process.Start("explorer.exe","\""+path+"\"");}
     static Button Button(Control host,string title,Action action){var b=new Button{Text=title,AutoSize=true,Height=31,FlatStyle=FlatStyle.System};b.Click+=(x,y)=>Guard(action);host.Controls.Add(b);return b;}
     bool HasRow(){return grid.CurrentRow!=null && grid.Columns.Contains("ID") && !String.IsNullOrEmpty(Convert.ToString(grid.CurrentRow.Cells["ID"].Value));}
@@ -53,7 +128,10 @@ partial class Book : Form {
     sql="select v.id ID,p.name 프로젝트,d.name 문서,d.category 문서종류,v.path 파일형식,printf('V%03d',v.n) 버전,v.rev 개정,case v.ready when 1 then '등록' else '예약' end 상태,v.memo 변경메모,v.stamp 일시,round(v.size/1048576.0,2) MB from ver v join doc d on v.d=d.id join project p on p.id=d.p where "+Filter("p.id")+" order by v.id desc";}
     else{Cmd(Tab=="종합"?"업무 추가":Tab+" 추가",()=>EditItem(false),HasProject);if(Tab=="종합"){Cmd("일지 작성",()=>EditItem(false,"업무일지"),HasProject);Cmd("이슈 등록",()=>EditItem(false,"이슈"),HasProject);}Cmd("선택 기록 편집",()=>EditItem(true),HasRow);Cmd("참고자료 연결",LinkLibrary,()=>HasRow()&&hasReferences);Cmd("연결 파일·변경 이력",ItemDetail,HasRow);string where=Filter("p.id");if(Tab!="종합")where+=" and i.kind="+Store.Q(Tab);else where+=" and ((i.kind='업무' and i.status<>'완료' and (i.start<="+Store.Q(Today)+" or i.due<="+Store.Q(DateTime.Today.AddDays(6-(((int)DateTime.Today.DayOfWeek+6)%7)).ToString("yyyy-MM-dd"))+")) or (i.kind='이슈' and i.status<>'해결') or (i.kind='업무일지' and i.start="+Store.Q(Today)+"))";sql="select i.id ID,p.name 프로젝트,i.kind 유형,i.title 제목,i.stage 단계,i.scope 조립체_산출물,i.start 시작일,i.due 마감일,i.status 상태,i.priority 우선순위,i.owner 담당,i.note 내용 from item i join project p on p.id=i.p where "+where+" order by i.due,i.id desc";}
     grid.DataSource=Tab=="파일·버전"?FileList(sql):db.Run(sql);if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;}
-    void EditItem(bool existing,string requestedKind=null){string key=existing?Selected():null;DataRow r=existing?db.Run("select * from item where id="+key).Rows[0]:null;string p=existing?r["p"].ToString():Project;if(p==null)return;string k=existing?r["kind"].ToString():(requestedKind??(Tab=="종합"||Tab=="간트"?"업무":Tab));string[] keys={"제목","단계","조립체 / 산출물","시작일","마감일","상태","담당","우선순위","내용 / 다음 조치"};string[] cols={"title","stage","scope","start","due","status","owner","priority","note"};string[] states=k=="이슈"?new[]{"미해결","조치 중","해결"}:k=="업무일지"?new[]{"기록"}:new[]{"예정","진행 중","보류","완료"};var a=TaskForm(k,existing,ref p,keys,existing?cols.Select(c=>r[c].ToString()).ToArray():new[]{"","기타","",Today,Today,states[0],"","보통",""},states);if(a==null)return;Need(a["제목"]);if(String.CompareOrdinal(a["시작일"],a["마감일"])>0)throw new Exception("마감일을 시작일 이후로 지정하세요.");string[] vals=keys.Select(x=>Store.Q(a[x])).ToArray();if(existing){string change=String.Join(" / ",Enumerable.Range(0,keys.Length).Where(i=>r[cols[i]].ToString()!=a[keys[i]]).Select(i=>keys[i]+": "+r[cols[i]]+" → "+a[keys[i]]));if(change!="")db.Run("begin; update item set "+String.Join(",",cols.Select((c,i)=>c+"="+vals[i]))+" where id="+key+"; insert into history values("+key+","+Store.Q(Stamp)+","+Store.Q(change)+");commit;");}else db.Run("insert into item(p,kind,"+String.Join(",",cols)+") values("+p+","+Store.Q(k)+","+String.Join(",",vals)+")");RefreshView();}
+    void EditItem(bool existing,string requestedKind=null){string key=existing?Selected():null;DataRow r=existing?db.Run("select * from item where id="+key).Rows[0]:null;string p=existing?r["p"].ToString():Project;if(p==null)return;string k=existing?r["kind"].ToString():(requestedKind??(Tab=="종합"||Tab=="간트"?"업무":Tab));string[] keys={"제목","단계","조립체 / 산출물","시작일","마감일","상태","담당","우선순위","내용 / 다음 조치"};string[] cols={"title","stage","scope","start","due","status","owner","priority","note"};string[] states=k=="이슈"?new[]{"미해결","조치 중","해결"}:k=="업무일지"?new[]{"기록"}:new[]{"예정","진행 중","보류","완료"};var a=TaskForm(k,existing,ref p,keys,existing?cols.Select(c=>r[c].ToString()).ToArray():new[]{"","기타","",Today,Today,states[0],"","보통",""},states);if(a==null)return;Need(a["제목"]);if(String.CompareOrdinal(a["시작일"],a["마감일"])>0)throw new Exception("마감일을 시작일 이후로 지정하세요.");string[] vals=keys.Select(x=>Store.Q(a[x])).ToArray();if(existing){string change=String.Join(" / ",Enumerable.Range(0,keys.Length).Where(i=>r[cols[i]].ToString()!=a[keys[i]]).Select(i=>keys[i]+": "+r[cols[i]]+" → "+a[keys[i]]));if(change!="")db.Transaction(()=>{
+            db.Run("update item set "+String.Join(",",cols.Select((c,i)=>c+"="+vals[i]))+" where id="+key);
+            db.Run("insert into history values("+key+","+Store.Q(Stamp)+","+Store.Q(change)+")");
+        });}else db.Run("insert into item(p,kind,"+String.Join(",",cols)+") values("+p+","+Store.Q(k)+","+String.Join(",",vals)+")");RefreshView();}
     void DrawChart(){foreach(Control c in timeline.Controls.Cast<Control>().ToArray())c.Dispose();var rows=db.Run("select p.name,i.title,i.start,i.due,i.status,i.stage from item i join project p on p.id=i.p where i.kind='업무' and "+Filter("p.id")+" and i.due>="+Store.Q(anchor.ToString("yyyy-MM-dd"))+" and i.start<="+Store.Q(anchor.AddDays(span-1).ToString("yyyy-MM-dd"))+" order by p.name,i.start");int left=310,cell=span==7?95:32;var canvas=new Panel{Width=left+cell*span+25,Height=85+rows.Rows.Count*38,Location=new Point(0,0)};timeline.Controls.Add(canvas);canvas.Paint+=(s,e)=>{var g=e.Graphics;g.DrawString(anchor.ToString("yyyy.MM.dd")+" ~ "+anchor.AddDays(span-1).ToString("yyyy.MM.dd"),Font,Brushes.Black,5,5);for(int i=0;i<span;i++){int x=left+i*cell;g.DrawString(anchor.AddDays(i).Day.ToString(),Font,Brushes.DimGray,x,30);g.DrawLine(Pens.Gainsboro,x,52,x,canvas.Height);}int y=58;foreach(DataRow r in rows.Rows){g.DrawString(r[0]+" / "+r[5]+" / "+r[1],Font,Brushes.Black,new RectangleF(4,y,left-9,36));int a=Math.Max(0,(DateTime.Parse((string)r[2])-anchor).Days),b=Math.Min(span-1,(DateTime.Parse((string)r[3])-anchor).Days);g.FillRectangle((string)r[4]=="완료"?Brushes.Gray:String.CompareOrdinal((string)r[3],Today)<0?Brushes.IndianRed:Brushes.Teal,left+a*cell,y+4,(b-a+1)*cell-2,18);y+=38;}int t=(DateTime.Today-anchor).Days;if(t>=0&&t<span)g.DrawLine(Pens.DarkOrange,left+t*cell,49,left+t*cell,canvas.Height);};}
     string Abs(string rel){string full=Path.GetFullPath(Path.Combine(root,rel));if(!full.StartsWith(Path.Combine(root,"attachments")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new IOException("보관 경로 오류");return full;}
     DataRow Version(){return db.Run("select v.*,d.name,d.p from ver v join doc d on d.id=v.d where v.id="+Selected()).Rows[0];}
