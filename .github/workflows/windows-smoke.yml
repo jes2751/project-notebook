@@ -10,8 +10,13 @@ jobs:
   smoke:
     runs-on: windows-latest
     timeout-minutes: 7
+    env:
+      NOTEBOOK_STAGE1_COMMIT: 8a914d0c510f209026ac0a175a44aeab74cd4526
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - name: Build Notebook.exe and run task editor smoke test
         shell: pwsh
         run: |
@@ -22,5 +27,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $csc /nologo /target:exe /platform:anycpu /main:Smoke /out:Smoke.exe @refs @sources 'tests\Smoke.cs'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NOTEBOOK_SCREENSHOTS = Join-Path $PWD 'screenshots\stage-2-ui'
           & .\Smoke.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git worktree add --detach $env:RUNNER_TEMP\notebook-stage1 $env:NOTEBOOK_STAGE1_COMMIT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stage1 = $sources | ForEach-Object { Join-Path "$env:RUNNER_TEMP\notebook-stage1" $_ }
+          & $csc /nologo /target:exe /platform:anycpu /main:Smoke /define:STAGE1 /out:SmokeStage1.exe @refs @stage1 'tests\Smoke.cs'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:NOTEBOOK_SCREENSHOTS = Join-Path $PWD 'screenshots\stage-1-data'
+          & .\SmokeStage1.exe
           exit $LASTEXITCODE
+      - name: Upload Windows screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-screenshots
+          path: screenshots/
+          if-no-files-found: warn
