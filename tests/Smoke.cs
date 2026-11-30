@@ -174,6 +174,7 @@ partial class Book {
             string expectedPrimary=page.Text=="오늘"?"+ 업무 추가":page.Text=="일정"?"업무 추가":page.Text=="기록"?"업무일지 추가":page.Text=="산출물"?"산출물 추가":"파일 추가";
             if(page.Text!="오늘"&&(!grid.ColumnHeadersVisible||grid.CellBorderStyle!=DataGridViewCellBorderStyle.SingleHorizontal))
                 throw new Exception("Shared table style missing on "+page.Text);
+            if(page.Text!="오늘"&&grid.Columns.Cast<DataGridViewColumn>().Any(column=>column.Name!="ID"&&!column.Visible))throw new Exception("A table column stayed hidden after navigating from Today: "+page.Text);
             if(commands.Controls[0].Text!=expectedPrimary||commands.Controls[commands.Controls.Count-1].Text!="더보기 ▾")throw new Exception("Toolbar order is incorrect on "+page.Text);
             using(var screenshot=new Bitmap(Width,Height)){
                 DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));

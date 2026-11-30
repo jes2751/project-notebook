@@ -59,6 +59,10 @@ partial class Book {
             primary.BackColor=blue;primary.ForeColor=Color.White;
         }
         if(Tab=="종합")RefreshTodayDashboard();
+        else if(Tab!="간트")foreach(DataGridViewColumn column in grid.Columns){
+            column.Visible=column.Name!="ID";
+            if(column.Name=="유형")column.HeaderText="유형";
+        }
         UpdateEmptyHint();
     }
 
