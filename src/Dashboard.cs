@@ -10,7 +10,9 @@ partial class Book {
     readonly FlowLayoutPanel sidebar=new FlowLayoutPanel{Dock=DockStyle.Left,FlowDirection=FlowDirection.TopDown,WrapContents=false};
     readonly Panel todayContent=new Panel();
     readonly DataGridView todayDiary=new DataGridView();
-    readonly Label[] totals=new Label[4];
+    readonly Label[] totals=new Label[4], metricTitles=new Label[4], metricDetails=new Label[2];
+    readonly Panel sectionFrame=new Panel{Dock=DockStyle.Fill};
+    readonly Panel sectionContent=new Panel{Dock=DockStyle.Fill,BackColor=Color.White};
     readonly Panel[] tiles=new Panel[4];
     Panel taskCard,deliverableCard,referenceCard,diaryCard;
     FlowLayoutPanel diaryActions;
@@ -52,7 +54,11 @@ partial class Book {
         top.Controls.Add(screenDate);top.Controls.SetChildIndex(screenDate,1);
         top.BackColor=paper;top.Padding=new Padding(16,8,8,2);top.Height=54;top.AutoScroll=false;
         commands.Height=47;commands.Padding=new Padding(16,2,4,2);
-        workspace.Controls.Add(grid);workspace.Controls.Add(timeline);workspace.Controls.Add(todayViewport);
+                sectionFrame.BackColor=paper;sectionFrame.Padding=new Padding(12,5,12,12);
+        sectionContent.Padding=new Padding(10);sectionContent.Paint+=PaintCardEdge;
+        sectionFrame.Controls.Add(sectionContent);
+        sectionContent.Controls.Add(grid);sectionContent.Controls.Add(timeline);
+        workspace.Controls.Add(sectionFrame);workspace.Controls.Add(todayViewport);
         workspace.Controls.Add(commands);workspace.Controls.Add(top);workspace.Controls.Add(emptyHint);
         emptyHint.BringToFront();Controls.Add(workspace);Controls.Add(sidebar);Controls.Add(tabs);
         // Create the handle so programmatic selection also raises SelectedIndexChanged.
@@ -63,9 +69,14 @@ partial class Book {
         Color[] accents={Color.Firebrick,blue,Color.FromArgb(130,88,0),Color.FromArgb(91,61,140)};
         for(int i=0;i<metrics.Length;i++){
             var tile=new Panel{BackColor=Color.White,BorderStyle=BorderStyle.None,Padding=new Padding(12,7,12,6)};
-            var value=new Label{Dock=DockStyle.Fill,Font=new Font(Font.FontFamily,21,FontStyle.Bold),ForeColor=accents[i],TextAlign=ContentAlignment.MiddleLeft};
+            var value=new Label{Dock=DockStyle.Top,AutoSize=true,Font=new Font(Font.FontFamily,21,FontStyle.Bold),ForeColor=accents[i],TextAlign=ContentAlignment.MiddleLeft};
+            if(i<metricDetails.Length){
+                metricDetails[i]=new Label{Dock=DockStyle.Top,AutoSize=true,ForeColor=Color.DimGray};
+                tile.Controls.Add(metricDetails[i]);
+            }
             tile.Controls.Add(value);
-            tile.Controls.Add(new Label{Text=metrics[i],Dock=DockStyle.Top,Height=23,ForeColor=Color.FromArgb(60,72,90)});
+            metricTitles[i]=new Label{Text=metrics[i],Dock=DockStyle.Top,AutoSize=true,ForeColor=Color.FromArgb(60,72,90)};
+            tile.Controls.Add(metricTitles[i]);
             tile.Paint+=PaintCardEdge;
             totals[i]=value;tiles[i]=tile;todayContent.Controls.Add(tile);
         }
@@ -92,7 +103,7 @@ partial class Book {
         var card=new Panel{BorderStyle=BorderStyle.None,BackColor=Color.White,Padding=new Padding(12,8,12,8)};
         card.Paint+=PaintCardEdge;
         table.Dock=DockStyle.Fill;card.Controls.Add(table);
-        card.Controls.Add(new Label{Text=title,Dock=DockStyle.Top,Height=32,Font=new Font(Font.FontFamily,12,FontStyle.Bold),ForeColor=navy});
+        card.Controls.Add(new Label{Text=title,Dock=DockStyle.Top,Height=32,Font=new Font(Font.FontFamily,14,FontStyle.Bold),ForeColor=navy});
         var hint=new Label{Text=instruction,Dock=DockStyle.Fill,ForeColor=Color.DimGray};
         card.Controls.Add(hint);card.Controls.SetChildIndex(hint,0);card.Tag=hint;
         todayContent.Controls.Add(card);
@@ -124,7 +135,7 @@ partial class Book {
         screenTitle.Text=tabs.SelectedTab==null?"오늘":tabs.SelectedTab.Text;
         screenDate.Text=today?DateTime.Today.ToString("yyyy.MM.dd  dddd",new System.Globalization.CultureInfo("ko-KR")):"";
         screenDate.Visible=today;
-        commands.BackColor=today?paper:SystemColors.Control;
+        commands.BackColor=paper;workspace.BackColor=paper;
         if(today&&commands.Parent!=todayHeader){
             commands.Dock=DockStyle.None;commands.AutoSize=true;commands.AutoSizeMode=AutoSizeMode.GrowAndShrink;
             commands.WrapContents=false;commands.AutoScroll=false;commands.Padding=Padding.Empty;
@@ -136,15 +147,16 @@ partial class Book {
             commands.Dock=DockStyle.Top;
         }
         if(today&&grid.Parent!=taskCard){taskCard.Controls.Add(grid);taskCard.Controls.SetChildIndex(grid,0);StyleTodayGrid(grid);}
-        if(!today&&grid.Parent!=workspace){
-            workspace.Controls.Add(grid);grid.SendToBack();
+        if(!today&&grid.Parent!=sectionContent){
+            sectionContent.Controls.Add(grid);grid.SendToBack();
+            StyleTodayGrid(grid);
             grid.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.DisplayedCells;
             grid.AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.None;
             grid.DefaultCellStyle.WrapMode=DataGridViewTriState.False;
             grid.RowTemplate.Height=30;
             grid.ColumnHeadersVisible=true;grid.ScrollBars=ScrollBars.Both;
         }
-        todayViewport.Visible=today;
+        sectionFrame.Visible=!today;todayViewport.Visible=today;
     }
 
     void StyleTodayGrid(DataGridView table){
@@ -179,12 +191,16 @@ partial class Book {
             string brief=due;
             if(due=="지연"&&DateTime.TryParse(Convert.ToString(row.Cells["마감일"].Value),out deadline))brief="지연 "+(DateTime.Today-deadline.Date).Days+"일";
             else if(due=="마감 예정")brief=Convert.ToString(row.Cells["마감일"].Value);
-            if(review!=""&&brief=="")brief=review;
-            e.Value=brief==""?e.Value:brief;
-            e.CellStyle.WrapMode=DataGridViewTriState.False;
+            e.Value=FormatTaskStatus(brief,review,Convert.ToString(e.Value));
+            e.CellStyle.WrapMode=DataGridViewTriState.True;
             if(due=="지연"){e.CellStyle.BackColor=Color.MistyRose;e.CellStyle.ForeColor=Color.Maroon;}
             else if(review!=""){e.CellStyle.BackColor=Color.Khaki;e.CellStyle.ForeColor=Color.Black;}
         }
+    }
+
+    static string FormatTaskStatus(string deadline,string review,string fallback){
+        if(deadline=="")return review==""?fallback:review;
+        return review==""?deadline:deadline+"\r\n"+review;
     }
 
     void FormatTodaySide(object sender,DataGridViewCellFormattingEventArgs args){
@@ -207,8 +223,7 @@ partial class Book {
         table.ClearSelection();table.CurrentCell=null;
     }
 
-    void RefreshTodayDashboard(Button primary){
-        if(primary!=null){primary.FlatStyle=FlatStyle.Flat;primary.FlatAppearance.BorderSize=0;primary.BackColor=blue;primary.ForeColor=Color.White;}
+    void RefreshTodayDashboard(){
         foreach(DataGridViewColumn column in grid.Columns){
             column.Visible=column.Name=="유형"||column.Name=="제목"||column.Name=="상태";
             if(column.Name=="유형"){column.HeaderText="구분";column.FillWeight=18;column.MinimumWidth=59;}
@@ -228,12 +243,15 @@ partial class Book {
             if(due=="오늘 마감")dueToday++;
             if(Convert.ToString(row.Cells["확인"].Value)=="확인 필요")review++;
         }
+        int lateDeliverables=0,dueDeliverables=0;
         foreach(DataGridViewRow row in summaryDeliverables.Rows){
             string due=Convert.ToString(row.Cells["마감"].Value);
-            if(due=="지연")late++;
-            if(due=="오늘 마감")dueToday++;
+            if(due=="지연")lateDeliverables++;
+            if(due=="오늘 마감")dueDeliverables++;
         }
-        int[] counts={late,dueToday,review,issues};
+        metricDetails[0].Text="업무 "+late+" · 산출물 "+lateDeliverables;
+        metricDetails[1].Text="업무 "+dueToday+" · 산출물 "+dueDeliverables;
+        int[] counts={late+lateDeliverables,dueToday+dueDeliverables,review,issues};
         for(int i=0;i<4;i++)totals[i].Text=counts[i].ToString();
         foreach(Button b in diaryActions.Controls.OfType<Button>())b.Enabled=HasProject();
         ShowTodayCard(taskCard,grid);ShowTodayCard(deliverableCard,summaryDeliverables);
@@ -261,8 +279,13 @@ partial class Book {
             todayHeader.Height=Math.Max(px(47),todayHeader.GetPreferredSize(new Size(headerWidth,0)).Height);
             int gap=px(12), width=Math.Max(px(265),todayViewport.ClientSize.Width-2*gap-SystemInformation.VerticalScrollBarWidth);
             int n=width>=px(570)?4:2, tileWidth=(width-(n-1)*gap)/n;
-            for(int i=0;i<tiles.Length;i++)tiles[i].SetBounds((i%n)*(tileWidth+gap),(i/n)*(px(67)+gap),tileWidth,px(67));
-            int y=(4/n)*(px(67)+gap);
+            int tileHeight=px(80);
+            for(int i=0;i<tiles.Length;i++){
+                int textHeight=metricTitles[i].PreferredHeight+totals[i].PreferredHeight+(i<metricDetails.Length?metricDetails[i].PreferredHeight:0);
+                tileHeight=Math.Max(tileHeight,textHeight+tiles[i].Padding.Vertical+px(6));
+            }
+            for(int i=0;i<tiles.Length;i++)tiles[i].SetBounds((i%n)*(tileWidth+gap),(i/n)*(tileHeight+gap),tileWidth,tileHeight);
+            int y=(4/n)*(tileHeight+gap);
             bool wide=width>=px(770);
             int left=wide?(int)((width-gap)*0.54):width, right=wide?width-left-gap:width;
             int sideX=wide?left+gap:0;

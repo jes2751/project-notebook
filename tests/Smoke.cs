@@ -164,20 +164,24 @@ partial class Book {
         if(String.IsNullOrEmpty(output))return;
         Directory.CreateDirectory(output);
         projects.SelectedValue="0";
-        Size=new Size(1320,900);
+        tabs.SelectTab(0);
+        SeedDenseToday();
+        if(!SetWindowPos(Handle,IntPtr.Zero,0,0,1280,800,0x0416))throw new Exception("Preview size could not be set.");
         foreach(TabPage page in tabs.TabPages){
             tabs.SelectTab(page);
             Application.DoEvents();
             if(page.Text=="오늘"){todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();}
             string expectedPrimary=page.Text=="오늘"?"+ 업무 추가":page.Text=="일정"?"업무 추가":page.Text=="기록"?"업무일지 추가":page.Text=="산출물"?"산출물 추가":"파일 추가";
+            if(page.Text!="오늘"&&(!grid.ColumnHeadersVisible||grid.CellBorderStyle!=DataGridViewCellBorderStyle.SingleHorizontal))
+                throw new Exception("Shared table style missing on "+page.Text);
             if(commands.Controls[0].Text!=expectedPrimary||commands.Controls[commands.Controls.Count-1].Text!="더보기 ▾")throw new Exception("Toolbar order is incorrect on "+page.Text);
             using(var screenshot=new Bitmap(Width,Height)){
                 DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
                 screenshot.Save(Path.Combine(output,page.Text+".png"),ImageFormat.Png);
             }
         }
+        CaptureAdditionalViews(output);
         tabs.SelectTab(0);
-        SeedDenseToday();
         for(int i=0;i<3;i++){
             int percent=new[]{100,125,150}[i];
             float factor=new[]{1f,1.25f,1.5f}[i];
@@ -186,7 +190,10 @@ partial class Book {
                 float zoom=factor/previous;
                 Scale(new SizeF(zoom,zoom));
                 Font=new Font(Font.FontFamily,Font.Size*zoom,Font.Style);
-                foreach(var label in totals.Concat(new[]{screenTitle}))label.Font=new Font(label.Font.FontFamily,label.Font.Size*zoom,label.Font.Style);
+                var headings=new[]{taskCard,deliverableCard,referenceCard,diaryCard}
+                    .SelectMany(card=>card.Controls.OfType<Label>().Where(label=>label.Font.Bold));
+                foreach(var label in totals.Concat(headings).Concat(new[]{screenTitle}))
+                    label.Font=new Font(label.Font.FontFamily,label.Font.Size*zoom,label.Font.Style);
             }
             previewScale=factor;
             int previewWidth=(int)(1280*factor),previewHeight=(int)(800*factor);
@@ -200,6 +207,15 @@ partial class Book {
                 throw new Exception("A side list has fewer than three visible rows at "+percent);
             if(referenceGrid.ScrollBars!=ScrollBars.Vertical||summaryDeliverables.ScrollBars!=ScrollBars.Vertical)
                 throw new Exception("Side lists allow horizontal scrolling.");
+            for(int metric=0;metric<tiles.Length;metric++){
+                var tile=tiles[metric];var number=totals[metric];
+                if(number.Bottom>tile.ClientSize.Height-tile.Padding.Bottom||number.Height<number.PreferredHeight)
+                    throw new Exception("Metric number clips at "+percent);
+                if(metric<metricDetails.Length&&metricDetails[metric].Bottom>tile.ClientSize.Height-tile.Padding.Bottom)
+                    throw new Exception("Metric breakdown clips at "+percent);
+            }
+            if(!taskCard.Controls.OfType<Label>().Any(label=>label.Font.Size>grid.Font.Size))
+                throw new Exception("Section heading is not larger than body at "+percent);
             if(grid.ColumnHeadersVisible||grid.SelectedRows.Count>0||grid.SelectedCells.Count>0)
                 throw new Exception("The task list must open without headers or a highlighted row.");
             using(var screenshot=new Bitmap(Width,Height)){
@@ -208,6 +224,21 @@ partial class Book {
             }
         }
         Console.WriteLine("Today layout, counters, scrolling and screenshots passed.");
+    }
+
+    void CaptureAdditionalViews(string output){
+        scheduleView="간트";tabs.SelectTab(1);CaptureSection(output,"일정-간트");
+        recordView="이슈";tabs.SelectTab(2);CaptureSection(output,"기록-이슈");
+        fileView="설계 자료실";tabs.SelectTab(4);CaptureSection(output,"자료-설계자료실");
+        scheduleView="업무";recordView="업무일지";fileView="파일·버전";
+    }
+
+    void CaptureSection(string output,string name){
+        RefreshView();Application.DoEvents();
+        using(var picture=new Bitmap(Width,Height)){
+            DrawToBitmap(picture,new Rectangle(Point.Empty,picture.Size));
+            picture.Save(Path.Combine(output,name+".png"),ImageFormat.Png);
+        }
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -222,7 +253,17 @@ partial class Book {
             db.Run("INSERT INTO item(p,kind,title,start,due,status,participation) VALUES(1,'업무',"+title+","+yesterday+",'','예정','참고')");
         }
         db.Run("INSERT INTO item(p,kind,title,start,due,status) VALUES(1,'업무','열해석 모델 경계조건 및 결과표 검토',"+yesterday+","+yesterday+",'진행 중')");
+        db.Run("UPDATE item SET review_needed=1 WHERE title IN ('열해석 검토','수정한 업무','7일 이내 업무')");
         RefreshView();
+        foreach(string title in new[]{"열해석 검토","수정한 업무","7일 이내 업무"}){
+            var row=grid.Rows.Cast<DataGridViewRow>().Single(item=>item.Cells["제목"].Value.ToString()==title);
+            string[] lines=row.Cells["상태"].FormattedValue.ToString().Split(new[]{"\r\n"},StringSplitOptions.None);
+            string expected=title=="열해석 검토"?"지연 1일":title=="수정한 업무"?"오늘 마감":DateTime.Today.AddDays(7).ToString("yyyy-MM-dd");
+            if(!lines.SequenceEqual(new[]{expected,"확인 필요"}))throw new Exception("Deadline and review did not appear together: "+title);
+        }
+        if(metricDetails[0].Text!="업무 3 · 산출물 1"||metricDetails[1].Text!="업무 2 · 산출물 5")
+            throw new Exception("Dashboard breakdown differs from the fixture counts.");
+        Console.WriteLine("Overdue, today and future deadlines retain the review label; metric components verified.");
         var order=grid.Rows.Cast<DataGridViewRow>().Select(row=>{
             string kind=Convert.ToString(row.Cells["유형"].Value),due=Convert.ToString(row.Cells["마감"].Value);
             return kind=="이슈"?4:due=="지연"?0:due=="오늘 마감"?1:due=="마감 예정"?2:3;

@@ -54,7 +54,11 @@ partial class Book {
         if(primary!=null)commands.Controls.SetChildIndex(primary,0);
         Button more=null;
         more=Button(commands,"더보기 ▾",()=>viewMenu.Show(more,new Point(0,more.Height)));
-        if(Tab=="종합")RefreshTodayDashboard(primary);
+        if(primary!=null){
+            primary.FlatStyle=FlatStyle.Flat;primary.FlatAppearance.BorderSize=0;
+            primary.BackColor=blue;primary.ForeColor=Color.White;
+        }
+        if(Tab=="종합")RefreshTodayDashboard();
         UpdateEmptyHint();
     }
 
