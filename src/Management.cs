@@ -59,11 +59,54 @@ partial class Book {
             primary.BackColor=blue;primary.ForeColor=Color.White;
         }
         if(Tab=="종합")RefreshTodayDashboard();
-        else if(Tab!="간트")foreach(DataGridViewColumn column in grid.Columns){
-            column.Visible=column.Name!="ID";
-            if(column.Name=="유형")column.HeaderText="유형";
-        }
+        else if(Tab!="간트")ApplySectionColumns();
         UpdateEmptyHint();
+    }
+
+    void ApplySectionColumns(){
+        string[] columns=null;
+        if(Tab=="업무")columns=new[]{"제목","시작일","마감일","프로젝트","참여구분","상태","마감","확인","단계","조립체_산출물","담당","우선순위","선행작업","내용"};
+        if(Tab=="업무일지")columns=new[]{"제목","시작일","프로젝트","내용"};
+        if(Tab=="이슈")columns=new[]{"제목","시작일","마감일","프로젝트","상태","담당","우선순위","내용"};
+
+        grid.SuspendLayout();
+        try{
+            foreach(DataGridViewColumn column in grid.Columns){
+                column.Visible=column.Name!="ID"&&(columns==null||Array.IndexOf(columns,column.Name)>=0);
+                column.MinimumWidth=44;
+                column.FillWeight=8;
+                column.HeaderText=column.Name;
+            }
+            if(columns!=null){
+                for(int i=0;i<columns.Length;i++)if(grid.Columns.Contains(columns[i]))grid.Columns[columns[i]].DisplayIndex=i;
+            }
+            SetSectionWidth("제목",150,24);
+            SetSectionWidth("문서",130,26);
+            SetSectionWidth("자료명",130,26);
+            SetSectionWidth("산출물",145,26);
+            SetSectionWidth("내용",86,14);
+            SetSectionWidth("프로젝트",70,10);
+            SetSectionWidth("참여구분",69,8);
+            SetSectionWidth("상태",64,8);
+            SetSectionWidth("확인",60,8);
+            SetSectionWidth("선행작업",65,8);
+            SetSectionWidth("조립체_산출물",80,10);
+            foreach(string name in new[]{"시작일","마감일","목표제출일","발행일"}){
+                SetSectionWidth(name,TextRenderer.MeasureText("9999-99-99",grid.Font).Width+14,9);
+            }
+            if(Tab=="업무일지"&&grid.Columns.Contains("시작일"))grid.Columns["시작일"].HeaderText="일자";
+            if(grid.Columns.Contains("조립체_산출물"))grid.Columns["조립체_산출물"].HeaderText="조립체 / 산출물";
+            grid.DefaultCellStyle.WrapMode=DataGridViewTriState.True;
+            grid.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;
+            grid.AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.DisplayedCells;
+        }finally{grid.ResumeLayout();}
+    }
+
+    void SetSectionWidth(string name,int minimum,float weight){
+        if(!grid.Columns.Contains(name))return;
+        var column=grid.Columns[name];
+        column.MinimumWidth=minimum;
+        column.FillWeight=weight;
     }
 
     void AddViewChoice(string[] choices,string current,Action<string> select){
