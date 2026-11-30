@@ -15,9 +15,11 @@ partial class Book {
     Panel taskCard,deliverableCard,referenceCard,diaryCard;
     FlowLayoutPanel diaryActions;
     Label screenTitle,screenDate;
+    FlowLayoutPanel todayHeader;
     bool arrangingToday;
 
     void ConfigureToday(FlowLayoutPanel top){
+        todayHeader=top;
         sidebar.Width=128;sidebar.BackColor=navy;sidebar.Padding=new Padding(10,20,10,10);
         for(int i=0;i<tabs.TabCount;i++){
             int selected=i;
@@ -61,6 +63,8 @@ partial class Book {
             StyleTodayGrid(table);
             table.SelectionMode=DataGridViewSelectionMode.FullRowSelect;table.MultiSelect=false;
         }
+        summaryDeliverables.CellFormatting+=FormatTodaySide;
+        referenceGrid.CellFormatting+=FormatTodaySide;
         AddTodayRecordActions(todayDiary);AddTodayRecordActions(referenceGrid);
         grid.CellFormatting+=FormatTodayTask;
         todayViewport.Resize+=(sender,args)=>ArrangeTodayCards();
@@ -146,6 +150,25 @@ partial class Book {
         }
     }
 
+    void FormatTodaySide(object sender,DataGridViewCellFormattingEventArgs args){
+        var table=(DataGridView)sender;
+        string column=table.Columns[args.ColumnIndex].Name;
+        if((column!="제목"&&column!="산출물")||!table.Columns.Contains("프로젝트"))return;
+        var row=table.Rows[args.RowIndex];
+        string project=Convert.ToString(row.Cells["프로젝트"].Value);
+        if(table.Columns.Contains("단계"))project+=" · "+Convert.ToString(row.Cells["단계"].Value);
+        args.Value=Convert.ToString(args.Value)+"\r\n"+project;
+    }
+
+    void SetSideColumns(DataGridView table,string title,string due,string status){
+        foreach(DataGridViewColumn column in table.Columns){
+            column.Visible=column.Name==title||column.Name==due||column.Name==status;
+            if(column.Name==due){column.MinimumWidth=105;column.FillWeight=28;column.HeaderText="마감일";}
+            else if(column.Name==status){column.MinimumWidth=76;column.FillWeight=24;}
+            else if(column.Name==title)column.FillWeight=48;
+        }
+    }
+
     void RefreshTodayDashboard(Button primary){
         if(primary!=null){primary.FlatStyle=FlatStyle.Flat;primary.FlatAppearance.BorderSize=0;primary.BackColor=blue;primary.ForeColor=Color.White;}
         foreach(DataGridViewColumn column in grid.Columns){
@@ -156,8 +179,8 @@ partial class Book {
         }
         todayDiary.DataSource=db.Run("SELECT i.id ID,p.name 프로젝트,i.title 제목,i.note 내용 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무일지' AND i.start="+Store.Q(Today)+" ORDER BY i.id DESC");
         if(todayDiary.Columns.Contains("ID"))todayDiary.Columns["ID"].Visible=false;
-        if(summaryDeliverables.Columns.Contains("유형"))summaryDeliverables.Columns["유형"].Visible=false;
-        if(referenceGrid.Columns.Contains("참여구분"))referenceGrid.Columns["참여구분"].Visible=false;
+        SetSideColumns(summaryDeliverables,"산출물","목표제출일","마감");
+        SetSideColumns(referenceGrid,"제목","마감일","상태");
         int late=0,dueToday=0,review=0,issues=0;
         foreach(DataGridViewRow row in grid.Rows){
             string kind=Convert.ToString(row.Cells["유형"].Value),due=Convert.ToString(row.Cells["마감"].Value);
@@ -191,23 +214,24 @@ partial class Book {
             float dpi;using(var graphics=todayViewport.CreateGraphics())dpi=graphics.DpiX/96f;
             Func<int,int> px=v=>(int)Math.Round(v*dpi);
             int gap=px(14), width=Math.Max(px(270),todayViewport.ClientSize.Width-2*gap-SystemInformation.VerticalScrollBarWidth);
+            todayHeader.Height=px(width>=740*dpi?50:82);
             int n=width>=px(580)?4:2, tileWidth=(width-(n-1)*gap)/n;
             for(int i=0;i<tiles.Length;i++)tiles[i].SetBounds((i%n)*(tileWidth+gap),(i/n)*(px(81)+gap),tileWidth,px(81));
             int y=(4/n)*(px(81)+gap);
             if(width>=px(800)){
                 int left=(int)((width-gap)*0.55);
-                taskCard.SetBounds(0,y,left,px(412));
-                deliverableCard.SetBounds(left+gap,y,width-left-gap,px(205));
-                referenceCard.SetBounds(left+gap,y+px(205)+gap,width-left-gap,px(207)-gap);
-                y+=px(412)+gap;
+                taskCard.SetBounds(0,y,left,px(348));
+                deliverableCard.SetBounds(left+gap,y,width-left-gap,px(174));
+                referenceCard.SetBounds(left+gap,y+px(174)+gap,width-left-gap,px(174)-gap);
+                y+=px(348)+gap;
             }else{
                 taskCard.SetBounds(0,y,width,px(320));y+=px(320)+gap;
                 deliverableCard.SetBounds(0,y,width,px(190));y+=px(190)+gap;
                 referenceCard.SetBounds(0,y,width,px(190));y+=px(190)+gap;
             }
-            diaryCard.SetBounds(0,y,width,px(210));
-            todayContent.Size=new Size(width,y+px(210));
-            todayViewport.AutoScrollMinSize=new Size(width+2*gap,y+px(210)+2*gap);
+            diaryCard.SetBounds(0,y,width,px(165));
+            todayContent.Size=new Size(width,y+px(165));
+            todayViewport.AutoScrollMinSize=new Size(width+2*gap,y+px(165)+2*gap);
             todayContent.Location=new Point(gap+todayViewport.AutoScrollPosition.X,gap+todayViewport.AutoScrollPosition.Y);
         }finally{arrangingToday=false;}
     }

@@ -168,6 +168,7 @@ partial class Book {
         foreach(TabPage page in tabs.TabPages){
             tabs.SelectTab(page);
             Application.DoEvents();
+            if(page.Text=="오늘"){todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();}
             string expectedPrimary=page.Text=="오늘"?"+ 업무 추가":page.Text=="일정"?"업무 추가":page.Text=="기록"?"업무일지 추가":page.Text=="산출물"?"산출물 추가":"파일 추가";
             if(commands.Controls[0].Text!=expectedPrimary||commands.Controls[commands.Controls.Count-1].Text!="더보기 ▾")throw new Exception("Toolbar order is incorrect on "+page.Text);
             using(var screenshot=new Bitmap(Width,Height)){
@@ -178,6 +179,7 @@ partial class Book {
         tabs.SelectTab(0);
         Size=new Size(760,540);
         Application.DoEvents();
+        todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();
         if(taskCard.Width!=referenceCard.Width||referenceCard.Top<=taskCard.Bottom||todayViewport.AutoScrollMinSize.Height<=todayViewport.ClientSize.Height)throw new Exception("Compact Today view did not stack and scroll.");
         using(var screenshot=new Bitmap(Width,Height)){
             DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
