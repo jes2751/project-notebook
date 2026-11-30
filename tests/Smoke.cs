@@ -26,7 +26,7 @@ class Smoke {
                         Console.WriteLine("Task add and edit passed.");
                     }
                     catch(Exception error){Console.Error.WriteLine(error);failures++;}
-                    finally{book.Close();}
+                    finally{book.CloseAfterSmoke();}
                 }));
                 Application.Run(book);
             }
@@ -49,6 +49,8 @@ class Smoke {
 }
 
 partial class Book {
+    internal void CloseAfterSmoke(){ready=false;Close();}
+
     internal void SmokeTaskEditor(){
         db.Run("INSERT INTO project(name) VALUES('Smoke')");
         LoadProjects();
@@ -93,6 +95,7 @@ partial class Book {
         var restoreChoices=RestoreOptions(false);
         foreach(string kind in new[]{"업무","이슈","업무일지"}){
             if(!restoreChoices.Any(choice=>choice.Contains(" / "+kind+" / ")))throw new Exception("Missing restore choice: "+kind);
+            Console.WriteLine("Restoring "+kind);
             RestoreTodayRecord(kind);
         }
         Console.WriteLine("Today restore menu restored work, issue and diary.");
@@ -190,6 +193,7 @@ partial class Book {
     }
 
     internal void VerifyParticipation(){
+        Console.WriteLine("Starting participation editor checks.");
         DriveTaskEditor(false,"지원 업무",false,"지원",true);
         DriveTaskEditor(false,"기한 없는 참고",false,"참고",false);
         DriveTaskEditor(false,"기한 있는 참고",false,"참고",true);
