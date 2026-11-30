@@ -80,17 +80,17 @@ partial class Book {
             if(columns!=null){
                 for(int i=0;i<columns.Length;i++)if(grid.Columns.Contains(columns[i]))grid.Columns[columns[i]].DisplayIndex=i;
             }
-            SetSectionWidth("제목",150,24);
+            SetSectionWidth("제목",Tab=="업무"?122:150,24);
             SetSectionWidth("문서",130,26);
             SetSectionWidth("자료명",130,26);
             SetSectionWidth("산출물",145,26);
-            SetSectionWidth("내용",86,14);
-            SetSectionWidth("프로젝트",70,10);
+            SetSectionWidth("내용",Tab=="업무"?64:86,14);
+            SetSectionWidth("프로젝트",Tab=="업무"?60:70,10);
             SetSectionWidth("참여구분",69,8);
             SetSectionWidth("상태",64,8);
             SetSectionWidth("확인",60,8);
-            SetSectionWidth("선행작업",65,8);
-            SetSectionWidth("조립체_산출물",80,10);
+            SetSectionWidth("선행작업",52,8);
+            SetSectionWidth("조립체_산출물",62,10);
             foreach(string name in new[]{"시작일","마감일","목표제출일","발행일"}){
                 SetSectionWidth(name,TextRenderer.MeasureText("9999-99-99",grid.Font).Width+14,9);
             }
