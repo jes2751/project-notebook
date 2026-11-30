@@ -41,6 +41,7 @@ partial class Book {
         if(section=="일정")AddViewChoice(new[]{"업무","간트"},scheduleView,v=>scheduleView=v);
         if(section=="기록")AddViewChoice(new[]{"업무일지","이슈"},recordView,v=>recordView=v);
         if(section=="자료")AddViewChoice(new[]{"파일·버전","설계 자료실"},fileView,v=>fileView=v);
+        More("프로젝트 추가",NewProject);
         More("프로젝트 이름 변경",()=>ManageProject(false),HasProject);
         More("프로젝트 삭제",()=>ManageProject(true),HasProject);
         More("삭제한 프로젝트 복원",RestoreProject);
@@ -70,7 +71,7 @@ partial class Book {
         emptyHint.Visible=empty&&Tab!="종합";
         if(!empty)return;
         if(Tab=="설계 자료실")emptyHint.Text="자료 추가를 누르거나 탐색기에서 파일을 끌어 놓으세요.";
-        else if(!HasProject())emptyHint.Text="상단의 프로젝트 추가를 눌러 시작하세요.";
+        else if(!HasProject())emptyHint.Text="더보기에서 프로젝트 추가를 눌러 시작하세요.";
         else if(Tab=="종합")emptyHint.Text="표시할 업무·이슈·일지가 없습니다. 상단에서 새 기록을 추가할 수 있습니다.";
         else if(Tab=="간트")emptyHint.Text="이 기간에 일정이 없습니다. 기간을 이동하거나 일정을 추가하세요.";
         else if(Tab=="파일·버전")emptyHint.Text="파일 추가를 누르거나 파일을 목록에 끌어 놓으세요.";
