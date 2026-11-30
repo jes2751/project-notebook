@@ -181,7 +181,8 @@ partial class Book {
                 try{
                     var children=dialog.Controls.OfType<FlowLayoutPanel>().SelectMany(panel=>panel.Controls.Cast<Control>()).ToArray();
                     var combo=children.OfType<ComboBox>().Single();
-                    combo.SelectedItem=combo.Items.Cast<string>().Single(choice=>choice.Contains(" / "+kind+" / "));
+                    string id=kind=="업무"?"1":kind=="업무일지"?"2":"3";
+                    combo.SelectedItem=combo.Items.Cast<string>().Single(choice=>choice.StartsWith(id+" · ")&&choice.Contains(" / "+kind+" / "));
                     children.OfType<Button>().Single(button=>button.Text=="확인").PerformClick();
                 }catch(Exception error){failure=error;dialog.Close();}
             };
