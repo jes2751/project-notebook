@@ -21,7 +21,7 @@ partial class Book {
         sidebar.Width=128;sidebar.BackColor=navy;sidebar.Padding=new Padding(10,20,10,10);
         for(int i=0;i<tabs.TabCount;i++){
             int selected=i;
-            var nav=Button(sidebar,tabs.TabPages[i].Text,()=>tabs.SelectTab(selected));
+            var nav=Button(sidebar,tabs.TabPages[i].Text,()=>{tabs.SelectTab(selected);RefreshView();});
             nav.AutoSize=false;nav.Width=102;nav.Height=42;nav.Tag=i;nav.Margin=new Padding(2,2,2,6);
             nav.TextAlign=ContentAlignment.MiddleLeft;nav.Padding=new Padding(12,0,0,0);
             nav.FlatStyle=FlatStyle.Flat;nav.FlatAppearance.BorderSize=0;nav.ForeColor=Color.White;
@@ -36,6 +36,8 @@ partial class Book {
         workspace.Controls.Add(grid);workspace.Controls.Add(timeline);workspace.Controls.Add(todayViewport);
         workspace.Controls.Add(commands);workspace.Controls.Add(top);workspace.Controls.Add(emptyHint);
         emptyHint.BringToFront();Controls.Add(workspace);Controls.Add(sidebar);Controls.Add(tabs);
+        // Create the handle so programmatic selection also raises SelectedIndexChanged.
+        if(tabs.Handle==IntPtr.Zero)throw new InvalidOperationException("Navigation handle was not created.");
         todayViewport.BackColor=paper;todayViewport.Controls.Add(todayContent);
         todayContent.BackColor=paper;
         string[] metrics={"지연","오늘 마감","확인 필요","미해결 이슈"};
