@@ -177,15 +177,55 @@ partial class Book {
             }
         }
         tabs.SelectTab(0);
-        Size=new Size(760,540);
-        Application.DoEvents();
-        todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();
-        if(taskCard.Width!=referenceCard.Width||referenceCard.Top<=taskCard.Bottom||todayViewport.AutoScrollMinSize.Height<=todayViewport.ClientSize.Height)throw new Exception("Compact Today view did not stack and scroll.");
-        using(var screenshot=new Bitmap(Width,Height)){
-            DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
-            screenshot.Save(Path.Combine(output,"오늘-좁은창.png"),ImageFormat.Png);
+        SeedDenseToday();
+        for(int i=0;i<3;i++){
+            int percent=new[]{100,125,150}[i];
+            float factor=new[]{1f,1.25f,1.5f}[i];
+            if(i>0){
+                float previous=i==1?1f:1.25f;
+                Scale(new SizeF(factor/previous,factor/previous));
+            }
+            previewScale=factor;
+            SetWindowPos(Handle,IntPtr.Zero,0,0,1280,800,0x0016);
+            RefreshView();
+            Application.DoEvents();
+            todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();
+            if(i==0 && Width>=1280 && Height>=800 && todayViewport.VerticalScroll.Visible)
+                throw new Exception("The 1280x800 dashboard needs outer scrolling at 100 percent.");
+            if(summaryDeliverables.DisplayedRowCount(false)<3||referenceGrid.DisplayedRowCount(false)<3)
+                throw new Exception("A side list has fewer than three visible rows at "+percent);
+            if(referenceGrid.ScrollBars!=ScrollBars.Vertical||summaryDeliverables.ScrollBars!=ScrollBars.Vertical)
+                throw new Exception("Side lists allow horizontal scrolling.");
+            if(grid.ColumnHeadersVisible||grid.SelectedRows.Count>0||grid.SelectedCells.Count>0)
+                throw new Exception("The task list must open without headers or a highlighted row.");
+            using(var screenshot=new Bitmap(Width,Height)){
+                DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
+                screenshot.Save(Path.Combine(output,"today-"+percent+".png"),ImageFormat.Png);
+            }
         }
         Console.WriteLine("Today layout, counters, scrolling and screenshots passed.");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
+
+    void SeedDenseToday(){
+        string yesterday=Store.Q(DateTime.Today.AddDays(-4).ToString("yyyy-MM-dd"));
+        string today=Store.Q(Today);
+        for(int i=1;i<=5;i++){
+            string title=Store.Q("탑재체 열진공 시험 전 조립 인터페이스 검토 "+i);
+            db.Run("INSERT INTO deliverable(p,title,stage,scope,target,status) VALUES(1,"+title+",'CDR','하우징',"+today+",'검토 중')");
+            db.Run("INSERT INTO item(p,kind,title,start,due,status,participation) VALUES(1,'업무',"+title+","+yesterday+",'','예정','참고')");
+        }
+        db.Run("INSERT INTO item(p,kind,title,start,due,status) VALUES(1,'업무','열해석 모델 경계조건 및 결과표 검토',"+yesterday+","+yesterday+",'진행 중')");
+        RefreshView();
+        var order=grid.Rows.Cast<DataGridViewRow>().Select(row=>{
+            string kind=Convert.ToString(row.Cells["유형"].Value),due=Convert.ToString(row.Cells["마감"].Value);
+            return kind=="이슈"?4:due=="지연"?0:due=="오늘 마감"?1:due=="마감 예정"?2:3;
+        }).ToArray();
+        if(!order.SequenceEqual(order.OrderBy(i=>i)))throw new Exception("Today task sort order is incorrect.");
+        var upcoming=grid.Rows.Cast<DataGridViewRow>().Where(row=>Convert.ToString(row.Cells["마감"].Value)=="마감 예정").Select(row=>Convert.ToString(row.Cells["마감일"].Value)).ToArray();
+        if(!upcoming.SequenceEqual(upcoming.OrderBy(date=>date)))throw new Exception("Upcoming tasks are not in date order.");
     }
 
     void RestoreTodayRecord(string kind){
