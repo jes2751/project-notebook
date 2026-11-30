@@ -183,14 +183,18 @@ partial class Book {
             float factor=new[]{1f,1.25f,1.5f}[i];
             if(i>0){
                 float previous=i==1?1f:1.25f;
-                Scale(new SizeF(factor/previous,factor/previous));
+                float zoom=factor/previous;
+                Scale(new SizeF(zoom,zoom));
+                Font=new Font(Font.FontFamily,Font.Size*zoom,Font.Style);
+                foreach(var label in totals.Concat(new[]{screenTitle}))label.Font=new Font(label.Font.FontFamily,label.Font.Size*zoom,label.Font.Style);
             }
             previewScale=factor;
-            SetWindowPos(Handle,IntPtr.Zero,0,0,1280,800,0x0016);
+            int previewWidth=(int)(1280*factor),previewHeight=(int)(800*factor);
+            if(!SetWindowPos(Handle,IntPtr.Zero,0,0,previewWidth,previewHeight,0x0416)||Width!=previewWidth||Height!=previewHeight)throw new Exception("Windows preview size was constrained: "+Width+"x"+Height);
             RefreshView();
             Application.DoEvents();
             todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();
-            if(i==0 && Width>=1280 && Height>=800 && todayViewport.VerticalScroll.Visible)
+            if(i==0 && todayViewport.VerticalScroll.Visible)
                 throw new Exception("The 1280x800 dashboard needs outer scrolling at 100 percent.");
             if(summaryDeliverables.DisplayedRowCount(false)<3||referenceGrid.DisplayedRowCount(false)<3)
                 throw new Exception("A side list has fewer than three visible rows at "+percent);
