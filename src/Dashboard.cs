@@ -15,11 +15,12 @@ partial class Book {
     Panel taskCard,deliverableCard,referenceCard,diaryCard;
     FlowLayoutPanel diaryActions;
     Label screenTitle,screenDate;
-    FlowLayoutPanel todayHeader;
     bool arrangingToday;
 
     void ConfigureToday(FlowLayoutPanel top){
-        todayHeader=top;
+        var projectButton=top.Controls.OfType<Button>().First();
+        top.Controls.Remove(projectButton);projectButton.Dispose();
+        projects.Width=170;
         sidebar.Width=128;sidebar.BackColor=navy;sidebar.Padding=new Padding(10,20,10,10);
         for(int i=0;i<tabs.TabCount;i++){
             int selected=i;
@@ -33,7 +34,7 @@ partial class Book {
         screenDate=new Label{AutoSize=true,Margin=new Padding(0,11,22,0),ForeColor=Color.DimGray};
         top.Controls.Add(screenTitle);top.Controls.SetChildIndex(screenTitle,0);
         top.Controls.Add(screenDate);top.Controls.SetChildIndex(screenDate,1);
-        top.BackColor=paper;top.Padding=new Padding(16,8,8,2);top.Height=82;top.AutoScroll=true;
+        top.BackColor=paper;top.Padding=new Padding(16,8,8,2);top.Height=54;top.AutoScroll=true;
         commands.Height=47;commands.Padding=new Padding(16,2,4,2);
         workspace.Controls.Add(grid);workspace.Controls.Add(timeline);workspace.Controls.Add(todayViewport);
         workspace.Controls.Add(commands);workspace.Controls.Add(top);workspace.Controls.Add(emptyHint);
@@ -51,7 +52,7 @@ partial class Book {
             tile.Controls.Add(new Label{Text=metrics[i],Dock=DockStyle.Top,Height=23,ForeColor=Color.FromArgb(60,72,90)});
             totals[i]=value;tiles[i]=tile;todayContent.Controls.Add(tile);
         }
-        taskCard=TodayCard("내가 할 일",grid,"표시할 업무나 이슈가 없습니다. 업무 추가 또는 이슈 등록을 눌러 시작하세요.");
+        taskCard=TodayCard("내가 할 일",grid,"표시할 업무나 이슈가 없습니다. 프로젝트가 없다면 더보기에서 먼저 추가하세요.");
         deliverableCard=TodayCard("산출물 마감",summaryDeliverables,"마감이 다가오는 산출물이 없습니다. 산출물 메뉴에서 목표 제출일을 등록할 수 있습니다.");
         referenceCard=TodayCard("알아둘 것",referenceGrid,"업무 추가에서 참여 구분을 참고로 선택하면 여기에 표시됩니다.");
         diaryCard=TodayCard("오늘 업무일지",todayDiary,"오늘 작성한 일지가 없습니다. 일지 작성을 눌러 기록하세요.");
@@ -214,7 +215,7 @@ partial class Book {
             float dpi;using(var graphics=todayViewport.CreateGraphics())dpi=graphics.DpiX/96f;
             Func<int,int> px=v=>(int)Math.Round(v*dpi);
             int gap=px(14), width=Math.Max(px(270),todayViewport.ClientSize.Width-2*gap-SystemInformation.VerticalScrollBarWidth);
-            todayHeader.Height=px(width>=740*dpi?50:82);
+
             int n=width>=px(580)?4:2, tileWidth=(width-(n-1)*gap)/n;
             for(int i=0;i<tiles.Length;i++)tiles[i].SetBounds((i%n)*(tileWidth+gap),(i/n)*(px(81)+gap),tileWidth,px(81));
             int y=(4/n)*(px(81)+gap);
