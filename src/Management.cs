@@ -12,7 +12,7 @@ partial class Book {
     readonly Label emptyHint=new Label{Dock=DockStyle.Bottom,Height=30,Padding=new Padding(8,5,0,0)};
 
     void ConfigureScreen(){
-        Controls.Add(emptyHint);emptyHint.BringToFront();
+
         grid.ContextMenuStrip=viewMenu;timeline.ContextMenuStrip=viewMenu;
         grid.MouseDown+=(sender,args)=>{
             if(args.Button!=MouseButtons.Right)return;
@@ -23,13 +23,6 @@ partial class Book {
             foreach(ToolStripMenuItem entry in viewMenu.Items){
                 var enabled=entry.Tag as Func<bool>;entry.Enabled=enabled==null||enabled();
             }
-        };
-        referencePanel.Controls.Add(referenceGrid);
-        referencePanel.Controls.Add(new Label{Text="알아둘 것",Dock=DockStyle.Top,Height=26,Padding=new Padding(8,4,0,0)});
-        referenceGrid.CellDoubleClick+=(sender,args)=>{
-            if(args.RowIndex<0)return;
-            string id=referenceGrid.Rows[args.RowIndex].Cells["ID"].Value.ToString();
-            Guard(()=>EditItem(true,null,id));
         };
         grid.CellFormatting+=FormatStatus;
         summaryDeliverables.CellFormatting+=FormatStatus;
@@ -48,6 +41,7 @@ partial class Book {
         if(section=="일정")AddViewChoice(new[]{"업무","간트"},scheduleView,v=>scheduleView=v);
         if(section=="기록")AddViewChoice(new[]{"업무일지","이슈"},recordView,v=>recordView=v);
         if(section=="자료")AddViewChoice(new[]{"파일·버전","설계 자료실"},fileView,v=>fileView=v);
+        More("프로젝트 추가",NewProject);
         More("프로젝트 이름 변경",()=>ManageProject(false),HasProject);
         More("프로젝트 삭제",()=>ManageProject(true),HasProject);
         More("삭제한 프로젝트 복원",RestoreProject);
@@ -60,6 +54,15 @@ partial class Book {
         if(primary!=null)commands.Controls.SetChildIndex(primary,0);
         Button more=null;
         more=Button(commands,"더보기 ▾",()=>viewMenu.Show(more,new Point(0,more.Height)));
+        if(primary!=null){
+            primary.FlatStyle=FlatStyle.Flat;primary.FlatAppearance.BorderSize=0;
+            primary.BackColor=blue;primary.ForeColor=Color.White;
+        }
+        if(Tab=="종합")RefreshTodayDashboard();
+        else if(Tab!="간트")foreach(DataGridViewColumn column in grid.Columns){
+            column.Visible=column.Name!="ID";
+            if(column.Name=="유형")column.HeaderText="유형";
+        }
         UpdateEmptyHint();
     }
 
@@ -73,10 +76,10 @@ partial class Book {
 
     void UpdateEmptyHint(){
         bool empty=Tab=="간트"?Convert.ToInt32(timeline.Tag)==0:grid.Rows.Count==0;
-        emptyHint.Visible=empty;
+        emptyHint.Visible=empty&&Tab!="종합";
         if(!empty)return;
         if(Tab=="설계 자료실")emptyHint.Text="자료 추가를 누르거나 탐색기에서 파일을 끌어 놓으세요.";
-        else if(!HasProject())emptyHint.Text="상단의 프로젝트 추가를 눌러 시작하세요.";
+        else if(!HasProject())emptyHint.Text="더보기에서 프로젝트 추가를 눌러 시작하세요.";
         else if(Tab=="종합")emptyHint.Text="표시할 업무·이슈·일지가 없습니다. 상단에서 새 기록을 추가할 수 있습니다.";
         else if(Tab=="간트")emptyHint.Text="이 기간에 일정이 없습니다. 기간을 이동하거나 일정을 추가하세요.";
         else if(Tab=="파일·버전")emptyHint.Text="파일 추가를 누르거나 파일을 목록에 끌어 놓으세요.";
@@ -135,8 +138,10 @@ partial class Book {
         LoadProjects();RefreshView();
     }
 
-    void RemoveItem(){
-        string id=Store.Q(Selected());
+    void RemoveItem(){RemoveRecord(Selected());}
+
+    void RemoveRecord(string recordId){
+        string id=Store.Q(recordId);
         string name=db.Run("SELECT title FROM item WHERE id="+id).Rows[0][0].ToString();
         if(!ConfirmRemoval("‘"+name+"’를 목록에서 삭제할까요? 복원하면 파일·참고자료 연결, 변경 이력과 선행 작업 관계가 다시 표시됩니다."))return;
         SetArchived("item",id,true);
@@ -214,17 +219,17 @@ partial class Book {
         MessageBox.Show(this,"버전을 복원했습니다.\n"+name,"복원");
     }
 
-    readonly Panel referencePanel=new Panel{Dock=DockStyle.Bottom,Height=136,Visible=false};
+    
     readonly DataGridView referenceGrid=new DataGridView{
         Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,
         AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,BackgroundColor=Color.White
     };
 
     void RefreshReferenceNotes(){
-        if(Tab!="종합"){referencePanel.Visible=false;return;}
+        if(Tab!="종합")return;
         referenceGrid.DataSource=db.Run("SELECT i.id ID,p.name 프로젝트,i.title 제목,i.participation 참여구분,i.due 마감일,i.status 상태 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무' AND i.participation='참고' AND i.status<>'완료' ORDER BY i.id DESC");
         if(referenceGrid.Columns.Contains("ID"))referenceGrid.Columns["ID"].Visible=false;
-        referencePanel.Visible=referenceGrid.Rows.Count>0;
+
     }
 
     readonly DataGridView summaryDeliverables=new DataGridView{

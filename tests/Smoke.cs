@@ -8,10 +8,12 @@ using System.Linq;
 using System.Windows.Forms;
 
 class Smoke {
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [STAThread] static int Main(){
         string folder=Path.Combine(Path.GetTempPath(),"project-notebook-smoke-"+Guid.NewGuid().ToString("N"));
         int failures=0;
         try{
+            SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Directory.CreateDirectory(folder);
@@ -103,7 +105,7 @@ partial class Book {
         SetArchived("deliverable","1",false);
         if(db.Run("SELECT 1 FROM item i JOIN link l ON l.i=i.id JOIN history h ON h.i=i.id WHERE i.archived=0").Rows.Count!=3)throw new Exception("Restore lost links or history");
         RefreshView();
-        var expected=new[]{"업무|열해석 검토|지연","업무|7일 이내 업무|마감 예정","업무|나중에 확인할 업무|","업무|기한 없는 확인 업무|","이슈|간섭 확인|","업무일지|기록 예시|"};
+        var expected=new[]{"업무|열해석 검토|지연","업무|7일 이내 업무|마감 예정","업무|나중에 확인할 업무|","업무|기한 없는 확인 업무|","이슈|간섭 확인|"};
         var actual=grid.Rows.Cast<DataGridViewRow>().Select(row=>row.Cells["유형"].Value+"|"+row.Cells["제목"].Value+"|"+row.Cells["마감"].Value);
         if(!expected.OrderBy(x=>x).SequenceEqual(actual.OrderBy(x=>x)))throw new Exception("Today rows or types are incorrect: "+String.Join(", ",actual));
         foreach(string title in new[]{"나중에 확인할 업무","기한 없는 확인 업무"}){
@@ -112,6 +114,9 @@ partial class Book {
         }
         var outputs=summaryDeliverables.Rows.Cast<DataGridViewRow>().Select(row=>row.Cells["유형"].Value+"|"+row.Cells["산출물"].Value+"|"+row.Cells["마감"].Value);
         if(!outputs.SequenceEqual(new[]{"산출물|지연 산출물|지연","산출물|조립 검토서|마감 예정"}))throw new Exception("Today deliverables are incorrect.");
+        if(todayDiary.Rows.Count!=1||todayDiary.Rows[0].Cells["제목"].Value.ToString()!="기록 예시")throw new Exception("Today diary is not in its own card.");
+        if(!totals.Select(label=>label.Text).SequenceEqual(new[]{"2","0","3","1"}))throw new Exception("Dashboard counts differ from the visible fixtures.");
+        if(!grid.AllowDrop||!todayDiary.AllowDrop||!referenceGrid.AllowDrop||grid.ContextMenuStrip==null||todayDiary.ContextMenuStrip==null)throw new Exception("Today record commands are not wired.");
         Console.WriteLine("Today includes due work, review work without a near due date, open issues, today's logs and due deliverables.");
         Console.WriteLine("v1.4.0 migration, archive and restore, due-date boundaries passed.");
         Directory.CreateDirectory(Path.Combine(folder,"backups"));
@@ -159,16 +164,114 @@ partial class Book {
         if(String.IsNullOrEmpty(output))return;
         Directory.CreateDirectory(output);
         projects.SelectedValue="0";
+        tabs.SelectTab(0);
+        SeedDenseToday();
+        if(!SetWindowPos(Handle,IntPtr.Zero,0,0,1280,800,0x0416))throw new Exception("Preview size could not be set.");
         foreach(TabPage page in tabs.TabPages){
             tabs.SelectTab(page);
             Application.DoEvents();
-            string expectedPrimary=page.Text=="오늘"||page.Text=="일정"?"업무 추가":page.Text=="기록"?"업무일지 추가":page.Text=="산출물"?"산출물 추가":"파일 추가";
+            if(page.Text=="오늘"){todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();}
+            string expectedPrimary=page.Text=="오늘"?"+ 업무 추가":page.Text=="일정"?"업무 추가":page.Text=="기록"?"업무일지 추가":page.Text=="산출물"?"산출물 추가":"파일 추가";
+            if(page.Text!="오늘"&&(!grid.ColumnHeadersVisible||grid.CellBorderStyle!=DataGridViewCellBorderStyle.SingleHorizontal))
+                throw new Exception("Shared table style missing on "+page.Text);
+            if(page.Text!="오늘"&&grid.Columns.Cast<DataGridViewColumn>().Any(column=>column.Name!="ID"&&!column.Visible))throw new Exception("A table column stayed hidden after navigating from Today: "+page.Text);
             if(commands.Controls[0].Text!=expectedPrimary||commands.Controls[commands.Controls.Count-1].Text!="더보기 ▾")throw new Exception("Toolbar order is incorrect on "+page.Text);
             using(var screenshot=new Bitmap(Width,Height)){
                 DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
                 screenshot.Save(Path.Combine(output,page.Text+".png"),ImageFormat.Png);
             }
         }
+        CaptureAdditionalViews(output);
+        tabs.SelectTab(0);
+        for(int i=0;i<3;i++){
+            int percent=new[]{100,125,150}[i];
+            float factor=new[]{1f,1.25f,1.5f}[i];
+            if(i>0){
+                float previous=i==1?1f:1.25f;
+                float zoom=factor/previous;
+                Scale(new SizeF(zoom,zoom));
+                Font=new Font(Font.FontFamily,Font.Size*zoom,Font.Style);
+                var headings=new[]{taskCard,deliverableCard,referenceCard,diaryCard}
+                    .SelectMany(card=>card.Controls.OfType<Label>().Where(label=>label.Font.Bold));
+                foreach(var label in totals.Concat(headings).Concat(new[]{screenTitle}))
+                    label.Font=new Font(label.Font.FontFamily,label.Font.Size*zoom,label.Font.Style);
+            }
+            previewScale=factor;
+            int previewWidth=(int)(1280*factor),previewHeight=(int)(800*factor);
+            if(!SetWindowPos(Handle,IntPtr.Zero,0,0,previewWidth,previewHeight,0x0416)||Width!=previewWidth||Height!=previewHeight)throw new Exception("Windows preview size was constrained: "+Width+"x"+Height);
+            RefreshView();
+            Application.DoEvents();
+            todayViewport.AutoScrollPosition=Point.Empty;ArrangeTodayCards();
+            if(i==0 && todayViewport.VerticalScroll.Visible)
+                throw new Exception("The 1280x800 dashboard needs outer scrolling at 100 percent.");
+            if(summaryDeliverables.DisplayedRowCount(false)<3||referenceGrid.DisplayedRowCount(false)<3)
+                throw new Exception("A side list has fewer than three visible rows at "+percent);
+            if(referenceGrid.ScrollBars!=ScrollBars.Vertical||summaryDeliverables.ScrollBars!=ScrollBars.Vertical)
+                throw new Exception("Side lists allow horizontal scrolling.");
+            for(int metric=0;metric<tiles.Length;metric++){
+                var tile=tiles[metric];var number=totals[metric];
+                if(number.Bottom>tile.ClientSize.Height-tile.Padding.Bottom||number.Height<number.PreferredHeight)
+                    throw new Exception("Metric number clips at "+percent);
+                if(metric<metricDetails.Length&&metricDetails[metric].Bottom>tile.ClientSize.Height-tile.Padding.Bottom)
+                    throw new Exception("Metric breakdown clips at "+percent);
+            }
+            if(!taskCard.Controls.OfType<Label>().Any(label=>label.Font.Size>grid.Font.Size))
+                throw new Exception("Section heading is not larger than body at "+percent);
+            if(grid.ColumnHeadersVisible||grid.SelectedRows.Count>0||grid.SelectedCells.Count>0)
+                throw new Exception("The task list must open without headers or a highlighted row.");
+            using(var screenshot=new Bitmap(Width,Height)){
+                DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
+                screenshot.Save(Path.Combine(output,"today-"+percent+".png"),ImageFormat.Png);
+            }
+        }
+        Console.WriteLine("Today layout, counters, scrolling and screenshots passed.");
+    }
+
+    void CaptureAdditionalViews(string output){
+        scheduleView="간트";tabs.SelectTab(1);CaptureSection(output,"일정-간트");
+        recordView="이슈";tabs.SelectTab(2);CaptureSection(output,"기록-이슈");
+        fileView="설계 자료실";tabs.SelectTab(4);CaptureSection(output,"자료-설계자료실");
+        scheduleView="업무";recordView="업무일지";fileView="파일·버전";
+    }
+
+    void CaptureSection(string output,string name){
+        RefreshView();Application.DoEvents();
+        using(var picture=new Bitmap(Width,Height)){
+            DrawToBitmap(picture,new Rectangle(Point.Empty,picture.Size));
+            picture.Save(Path.Combine(output,name+".png"),ImageFormat.Png);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
+
+    void SeedDenseToday(){
+        string yesterday=Store.Q(DateTime.Today.AddDays(-4).ToString("yyyy-MM-dd"));
+        string today=Store.Q(Today);
+        for(int i=1;i<=5;i++){
+            string title=Store.Q("탑재체 열진공 시험 전 조립 인터페이스 검토 "+i);
+            db.Run("INSERT INTO deliverable(p,title,stage,scope,target,status) VALUES(1,"+title+",'CDR','하우징',"+today+",'검토 중')");
+            db.Run("INSERT INTO item(p,kind,title,start,due,status,participation) VALUES(1,'업무',"+title+","+yesterday+",'','예정','참고')");
+        }
+        db.Run("INSERT INTO item(p,kind,title,start,due,status) VALUES(1,'업무','열해석 모델 경계조건 및 결과표 검토',"+yesterday+","+yesterday+",'진행 중')");
+        db.Run("UPDATE item SET review_needed=1 WHERE title IN ('열해석 검토','수정한 업무','7일 이내 업무')");
+        RefreshView();
+        foreach(string title in new[]{"열해석 검토","수정한 업무","7일 이내 업무"}){
+            var row=grid.Rows.Cast<DataGridViewRow>().Single(item=>item.Cells["제목"].Value.ToString()==title);
+            string[] lines=row.Cells["상태"].FormattedValue.ToString().Split(new[]{"\r\n"},StringSplitOptions.None);
+            string expected=title=="열해석 검토"?"지연 1일":title=="수정한 업무"?"오늘 마감":DateTime.Today.AddDays(7).ToString("yyyy-MM-dd");
+            if(!lines.SequenceEqual(new[]{expected,"확인 필요"}))throw new Exception("Deadline and review did not appear together: "+title);
+        }
+        if(metricDetails[0].Text!="업무 3 · 산출물 1"||metricDetails[1].Text!="업무 2 · 산출물 5")
+            throw new Exception("Dashboard breakdown differs from the fixture counts.");
+        Console.WriteLine("Overdue, today and future deadlines retain the review label; metric components verified.");
+        var order=grid.Rows.Cast<DataGridViewRow>().Select(row=>{
+            string kind=Convert.ToString(row.Cells["유형"].Value),due=Convert.ToString(row.Cells["마감"].Value);
+            return kind=="이슈"?4:due=="지연"?0:due=="오늘 마감"?1:due=="마감 예정"?2:3;
+        }).ToArray();
+        if(!order.SequenceEqual(order.OrderBy(i=>i)))throw new Exception("Today task sort order is incorrect.");
+        var upcoming=grid.Rows.Cast<DataGridViewRow>().Where(row=>Convert.ToString(row.Cells["마감"].Value)=="마감 예정").Select(row=>Convert.ToString(row.Cells["마감일"].Value)).ToArray();
+        if(!upcoming.SequenceEqual(upcoming.OrderBy(date=>date)))throw new Exception("Upcoming tasks are not in date order.");
     }
 
     void RestoreTodayRecord(string kind){
@@ -215,7 +318,7 @@ partial class Book {
            !gantt.Any(row=>row["title"].ToString()=="기한 있는 참고"&&row["participation"].ToString()=="참고")||
            !gantt.Any(row=>row["title"].ToString()=="지원 업무"&&row["participation"].ToString()=="지원"))throw new Exception("Gantt participation rows incorrect.");
         tabs.SelectTab(0);
-        if(!referencePanel.Visible||referenceGrid.Rows.Count!=2||referenceGrid.Rows.Cast<DataGridViewRow>().Any(row=>row.Cells["제목"].Value.ToString()=="완료한 참고"))throw new Exception("Reference notes section incorrect.");
+        if(!referenceGrid.Visible||referenceGrid.Rows.Count!=2||referenceGrid.Rows.Cast<DataGridViewRow>().Any(row=>row.Cells["제목"].Value.ToString()=="완료한 참고"))throw new Exception("Reference notes section incorrect.");
         if(grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells["참여구분"].Value)=="참고"))throw new Exception("Reference tasks appeared in the main Today list.");
         var support=grid.Rows.Cast<DataGridViewRow>().Single(row=>row.Cells["제목"].Value.ToString()=="지원 업무");
         if(support.Cells["마감"].Value.ToString()!="지연")throw new Exception("Overdue support work not marked overdue.");
