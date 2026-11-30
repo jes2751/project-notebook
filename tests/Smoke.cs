@@ -174,7 +174,7 @@ partial class Book {
             string expectedPrimary=page.Text=="오늘"?"+ 업무 추가":page.Text=="일정"?"업무 추가":page.Text=="기록"?"업무일지 추가":page.Text=="산출물"?"산출물 추가":"파일 추가";
             if(page.Text!="오늘"&&(!grid.ColumnHeadersVisible||grid.CellBorderStyle!=DataGridViewCellBorderStyle.SingleHorizontal))
                 throw new Exception("Shared table style missing on "+page.Text);
-            if(page.Text!="오늘"&&grid.Columns.Cast<DataGridViewColumn>().Any(column=>column.Name!="ID"&&!column.Visible))throw new Exception("A table column stayed hidden after navigating from Today: "+page.Text);
+            if(page.Text!="오늘")VerifySectionTable();
             if(commands.Controls[0].Text!=expectedPrimary||commands.Controls[commands.Controls.Count-1].Text!="더보기 ▾")throw new Exception("Toolbar order is incorrect on "+page.Text);
             using(var screenshot=new Bitmap(Width,Height)){
                 DrawToBitmap(screenshot,new Rectangle(Point.Empty,screenshot.Size));
@@ -225,6 +225,7 @@ partial class Book {
             }
         }
         Console.WriteLine("Today layout, counters, scrolling and screenshots passed.");
+        Console.WriteLine("1280x800 schedule, record-type columns and fill-width tables passed.");
     }
 
     void CaptureAdditionalViews(string output){
@@ -234,8 +235,30 @@ partial class Book {
         scheduleView="업무";recordView="업무일지";fileView="파일·버전";
     }
 
+    void VerifySectionTable(){
+        var cols=grid.Columns.Cast<DataGridViewColumn>().Where(c=>c.Visible).OrderBy(c=>c.DisplayIndex).Select(c=>c.Name).ToArray();
+        if(cols.Contains("ID"))throw new Exception("Internal record ID is visible.");
+        if(Tab=="업무"){
+            if(!cols.Take(3).SequenceEqual(new[]{"제목","시작일","마감일"}))throw new Exception("Schedule date columns are out of order: "+String.Join(", ",cols));
+            if(Width!=1280||Height!=800)throw new Exception("Schedule test must run at 1280x800.");
+            if(grid.Controls.OfType<HScrollBar>().Any(bar=>bar.Visible))
+                throw new Exception("Schedule has horizontal scrolling at 1280x800.");
+            if(!cols.Contains("내용")||!cols.Contains("참여구분"))throw new Exception("Schedule detail columns missing.");
+        }
+        if(Tab=="업무일지"&&!cols.SequenceEqual(new[]{"제목","시작일","프로젝트","내용"}))
+            throw new Exception("Diary shows unrelated columns.");
+        if(Tab=="이슈"&&!cols.SequenceEqual(new[]{"제목","시작일","마감일","프로젝트","상태","담당","우선순위","내용"}))
+            throw new Exception("Issue columns are wrong.");
+        if(Tab=="산출물"||Tab=="파일·버전"||Tab=="설계 자료실"){
+            if(grid.AutoSizeColumnsMode!=DataGridViewAutoSizeColumnsMode.Fill)throw new Exception("Columns do not fill this view: "+Tab);
+            if(cols.Length>0 && grid.Columns.GetColumnsWidth(DataGridViewElementStates.Visible)<grid.ClientSize.Width-35)
+                throw new Exception("Table leaves unused width: "+Tab);
+        }
+    }
+
     void CaptureSection(string output,string name){
         RefreshView();Application.DoEvents();
+        if(Tab!="간트")VerifySectionTable();
         using(var picture=new Bitmap(Width,Height)){
             DrawToBitmap(picture,new Rectangle(Point.Empty,picture.Size));
             picture.Save(Path.Combine(output,name+".png"),ImageFormat.Png);
