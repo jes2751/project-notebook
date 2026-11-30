@@ -1,4 +1,4 @@
-name: Windows smoke test
+name: Windows build and release
 on:
   pull_request:
     branches: [main]
@@ -14,19 +14,71 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Build Notebook.exe and run task editor smoke test
+      - name: Build Notebook.exe and run Windows tests
         shell: pwsh
         run: |
-          $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $refs = @('System.dll','System.Core.dll','System.Data.dll','System.Drawing.dll','System.Windows.Forms.dll','System.IO.Compression.dll') | ForEach-Object { '/reference:' + $_ }
-          $sources = @('src\Notebook.cs','src\Library.cs','src\Editor.cs','src\Management.cs')
-          & $csc /nologo /target:winexe /platform:anycpu /out:Notebook.exe @refs @sources
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $csc /nologo /target:exe /platform:anycpu /main:Smoke /out:Smoke.exe @refs @sources 'tests\Smoke.cs'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:NOTEBOOK_SCREENSHOTS = Join-Path $PWD 'screenshots'
-          & .\Smoke.exe
-          exit $LASTEXITCODE
+          .\Build.ps1 -Smoke
+      - name: Package and verify Windows ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          $files = @('Notebook.exe', 'VERSION', '사용안내.txt')
+          if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path Notebook.exe).Path).ProductVersion -ne $version) {
+              throw 'Notebook.exe and VERSION do not match.'
+          }
+          $zip = Join-Path $PWD "project-notebook-v$version-windows.zip"
+          Compress-Archive -LiteralPath $files -DestinationPath $zip -Force
+          
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+              $names = @($archive.Entries | ForEach-Object FullName)
+              if ($names.Count -ne $files.Count -or (Compare-Object $files $names -CaseSensitive)) {
+                  throw "Unexpected release ZIP entries: $($names -join ', ')"
+              }
+          } finally {
+              $archive.Dispose()
+          }
+          
+          $install = Join-Path $env:RUNNER_TEMP 'notebook-release-test'
+          New-Item -ItemType Directory -Path $install | Out-Null
+          $folders = @('data','attachments','자료실','backups')
+          foreach ($folder in $folders) {
+              New-Item -ItemType Directory -Path (Join-Path $install $folder) | Out-Null
+              Set-Content -LiteralPath (Join-Path $install "$folder\existing.txt") -Value $folder
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $install -Force
+          foreach ($folder in $folders) {
+              if ((Get-Content -LiteralPath (Join-Path $install "$folder\existing.txt")) -ne $folder) {
+                  throw "Update changed an existing file: $folder\existing.txt"
+              }
+          }
+          
+          $process = Start-Process -FilePath (Join-Path $install 'Notebook.exe') -WorkingDirectory $install -PassThru
+          try {
+              $deadline = (Get-Date).AddSeconds(25)
+              do {
+                  Start-Sleep -Milliseconds 200
+                  $process.Refresh()
+                  if ($process.HasExited) { throw 'Notebook.exe exited before opening its window.' }
+              } until ($process.MainWindowTitle -eq "프로젝트 업무수첩 $version" -or (Get-Date) -gt $deadline)
+              if ($process.MainWindowTitle -ne "프로젝트 업무수첩 $version") { throw 'Expected notebook window did not open.' }
+              if (-not (Test-Path -LiteralPath (Join-Path $install 'data\workbook.db'))) { throw 'Notebook database not initialized.' }
+              if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
+                  throw 'Notebook.exe did not close normally.'
+              }
+          } finally {
+              if (!$process.HasExited) { $process.Kill() }
+              $process.Dispose()
+          }
+          Write-Host 'Release ZIP entries, executable version, preserved folders, and direct launch passed.'
+      - name: Upload verified ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-zip
+          path: project-notebook-v*-windows.zip
+          if-no-files-found: error
       - name: Upload Windows screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -34,3 +86,42 @@ jobs:
           name: windows-screenshots
           path: screenshots/
           if-no-files-found: warn
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: smoke
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: notebook-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release-zip
+          path: package
+      - name: Publish verified ZIP to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = @(Get-ChildItem -LiteralPath package -File -Filter 'project-notebook-v*-windows.zip')
+          if ($zip.Count -ne 1 -or $zip[0].Name -notmatch '^project-notebook-(v\d+\.\d+\.\d+)-windows\.zip$') {
+              throw 'Expected one versioned Windows ZIP.'
+          }
+          $tag = $Matches[1]
+          $existing = gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName,isDraft
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list existing releases.' }
+          $release = $existing | ConvertFrom-Json | Where-Object { $_.tagName -eq $tag }
+          if ($release) {
+              $assets = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name'
+              if ($LASTEXITCODE -ne 0 -or $release.isDraft -or $assets -notcontains $zip[0].Name) {
+                  throw "Existing release $tag is missing the expected published Windows ZIP."
+              }
+              Write-Host "Published release $tag already contains $($zip[0].Name)."
+              exit 0
+          }
+          gh release create $tag $zip[0].FullName --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "프로젝트수첩 $tag" --notes 'Windows ZIP을 받은 뒤 압축을 풀고 Notebook.exe를 실행하세요. 기존 사용자는 ZIP 안의 사용안내.txt에 따라 업데이트하세요.'
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }

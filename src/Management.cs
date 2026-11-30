@@ -7,7 +7,6 @@ using System.Linq;
 using System.Windows.Forms;
 
 partial class Book {
-    const string AppVersion="1.7.2";
     string scheduleView="업무",recordView="업무일지",fileView="파일·버전";
     readonly ContextMenuStrip viewMenu=new ContextMenuStrip();
     readonly Label emptyHint=new Label{Dock=DockStyle.Bottom,Height=30,Padding=new Padding(8,5,0,0)};
