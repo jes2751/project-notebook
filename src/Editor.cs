@@ -23,10 +23,20 @@ partial class Book {
             pick.DataSource=db.Run("select cast(id as text) id,name from project where archived=0 order by name");add("프로젝트",pick);
             var title=new TextBox{Name="taskTitle",Text=values[0]};add("제목 *",title);
             var note=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Height=95,Text=values[8]};add(kind=="업무일지"?"수행 내용":"내용 · 다음 조치",note);
-            Func<string,DateTimePicker> date=v=>new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd",Value=DateTime.Parse(v)};
-            var first=date(values[3]);var last=date(values[4]);add("시작일",first);add("마감일",last);
-            first.ValueChanged+=(s,e)=>{if(last.Value.Date<first.Value.Date)last.Value=first.Value.Date;};
+            Func<string,DateTimePicker> date=v=>new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd",Value=String.IsNullOrEmpty(v)?DateTime.Today:DateTime.Parse(v)};
             Func<string[],string,ComboBox> combo=(opts,v)=>{var c=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};c.Items.AddRange(opts);c.SelectedItem=v;if(c.SelectedIndex<0)c.SelectedIndex=0;return c;};
+            var participation=combo(new[]{"담당","지원","참고"},values[11]);participation.Name="taskParticipation";
+            if(kind=="업무")add("참여 구분",participation);
+            var first=date(values[3]);var last=date(values[4]);last.Name="taskDue";
+            Action applyDue=()=>{
+                bool optional=kind=="업무"&&participation.Text=="참고";
+                last.ShowCheckBox=optional;
+                last.Checked=!optional||(editing&&values[4]!="");
+            };
+            applyDue();
+            participation.SelectedIndexChanged+=(s,e)=>applyDue();
+            add("시작일",first);add("마감일",last);
+            first.ValueChanged+=(s,e)=>{if((!last.ShowCheckBox||last.Checked)&&last.Value.Date<first.Value.Date)last.Value=first.Value.Date;};
             var status=combo(states,values[5]);add("상태",status);
             var reviewNeeded=new CheckBox{Text="검토 또는 확인이 필요함",Checked=values[9]=="1",AutoSize=true};
             var predecessor=new ComboBox{Name="taskPredecessor",DropDownStyle=ComboBoxStyle.DropDownList};
@@ -59,10 +69,10 @@ partial class Book {
             add("검토 단계",stage);add("조립체 / 산출물",scope);add("담당",owner);add("우선순위",priority);
             Action toggle=()=>{foreach(Control c in rows.Controls)if(rows.GetRow(c)>=boundary)c.Visible=more.Checked;};more.CheckedChanged+=(s,e)=>toggle();toggle();
             var foot=new FlowLayoutPanel{Dock=DockStyle.Bottom,FlowDirection=FlowDirection.RightToLeft,Height=52,Padding=new Padding(8)};var save=new Button{Name="saveTask",Text="저장 (Ctrl+Enter)",AutoSize=true};var cancel=new Button{Text="취소",DialogResult=DialogResult.Cancel};foot.Controls.Add(save);foot.Controls.Add(cancel);form.CancelButton=cancel;
-            save.Click+=(s,e)=>{if(pick.SelectedValue==null){MessageBox.Show(form,"등록할 프로젝트를 선택하세요.");pick.Focus();return;}if(String.IsNullOrWhiteSpace(title.Text)){title.Focus();MessageBox.Show(form,"업무 제목을 입력하세요.");return;}if(last.Value.Date<first.Value.Date){last.Focus();MessageBox.Show(form,"마감일을 시작일 이후로 지정하세요.");return;}if(kind=="업무"&&!ValidPredecessor(pick.SelectedValue.ToString(),current,predecessorId())){MessageBox.Show(form,"선행 작업은 같은 프로젝트의 업무를 선택해야 하며, 순환 관계를 만들 수 없습니다.");predecessor.Focus();return;}form.DialogResult=DialogResult.OK;};
+            save.Click+=(s,e)=>{if(pick.SelectedValue==null){MessageBox.Show(form,"등록할 프로젝트를 선택하세요.");pick.Focus();return;}if(String.IsNullOrWhiteSpace(title.Text)){title.Focus();MessageBox.Show(form,"업무 제목을 입력하세요.");return;}if((!last.ShowCheckBox||last.Checked)&&last.Value.Date<first.Value.Date){last.Focus();MessageBox.Show(form,"마감일을 시작일 이후로 지정하세요.");return;}if(kind=="업무"&&!ValidPredecessor(pick.SelectedValue.ToString(),current,predecessorId())){MessageBox.Show(form,"선행 작업은 같은 프로젝트의 업무를 선택해야 하며, 순환 관계를 만들 수 없습니다.");predecessor.Focus();return;}form.DialogResult=DialogResult.OK;};
             form.KeyDown+=(s,e)=>{if(e.Control&&e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;save.PerformClick();}};
             form.Controls.Add(body);form.Controls.Add(foot);string initial=pid;form.Shown+=(s,e)=>{if(initial!="0")pick.SelectedValue=initial;else if(pick.Items.Count>1)pick.SelectedIndex=-1;if(kind=="업무")loadPredecessors();if(pick.SelectedIndex<0)pick.Focus();else{title.Focus();title.SelectAll();}};if(form.ShowDialog(this)!=DialogResult.OK)return null;pid=pick.SelectedValue.ToString();
-            string[] result={title.Text.Trim(),stage.Text,scope.Text.Trim(),first.Value.ToString("yyyy-MM-dd"),last.Value.ToString("yyyy-MM-dd"),status.Text,owner.Text.Trim(),priority.Text,note.Text.Trim(),reviewNeeded.Checked?"1":"0",predecessorId()};var mapped=new Dictionary<string,string>();for(int i=0;i<keys.Length;i++)mapped[keys[i]]=result[i];return mapped;
+            string[] result={title.Text.Trim(),stage.Text,scope.Text.Trim(),first.Value.ToString("yyyy-MM-dd"),last.ShowCheckBox&&!last.Checked?"":last.Value.ToString("yyyy-MM-dd"),status.Text,owner.Text.Trim(),priority.Text,note.Text.Trim(),reviewNeeded.Checked?"1":"0",predecessorId(),kind=="업무"?participation.Text:"담당"};var mapped=new Dictionary<string,string>();for(int i=0;i<keys.Length;i++)mapped[keys[i]]=result[i];return mapped;
         }
     }
 }

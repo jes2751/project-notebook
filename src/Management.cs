@@ -7,7 +7,7 @@ using System.Linq;
 using System.Windows.Forms;
 
 partial class Book {
-    const string AppVersion="1.7.1";
+    const string AppVersion="1.7.2";
     string scheduleView="업무",recordView="업무일지",fileView="파일·버전";
     readonly ContextMenuStrip viewMenu=new ContextMenuStrip();
     readonly Label emptyHint=new Label{Dock=DockStyle.Bottom,Height=30,Padding=new Padding(8,5,0,0)};
@@ -24,6 +24,13 @@ partial class Book {
             foreach(ToolStripMenuItem entry in viewMenu.Items){
                 var enabled=entry.Tag as Func<bool>;entry.Enabled=enabled==null||enabled();
             }
+        };
+        referencePanel.Controls.Add(referenceGrid);
+        referencePanel.Controls.Add(new Label{Text="알아둘 것",Dock=DockStyle.Top,Height=26,Padding=new Padding(8,4,0,0)});
+        referenceGrid.CellDoubleClick+=(sender,args)=>{
+            if(args.RowIndex<0)return;
+            string id=referenceGrid.Rows[args.RowIndex].Cells["ID"].Value.ToString();
+            Guard(()=>EditItem(true,null,id));
         };
         grid.CellFormatting+=FormatStatus;
         summaryDeliverables.CellFormatting+=FormatStatus;
@@ -102,6 +109,7 @@ partial class Book {
         db.Run("UPDATE project SET archived_name=name,name=char(31)||lower(hex(randomblob(16))) WHERE archived=1 AND archived_name IS NULL");
         ArchiveEmptyDocuments(false);
         ArchiveEmptyDocuments(true);
+        EnsureColumn("item","participation","TEXT NOT NULL DEFAULT '담당'");
         EnsureColumn("item","archived","INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("item","review_needed","INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("item","predecessor","INTEGER REFERENCES item(id)");
@@ -207,6 +215,19 @@ partial class Book {
         MessageBox.Show(this,"버전을 복원했습니다.\n"+name,"복원");
     }
 
+    readonly Panel referencePanel=new Panel{Dock=DockStyle.Bottom,Height=136,Visible=false};
+    readonly DataGridView referenceGrid=new DataGridView{
+        Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,
+        AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,BackgroundColor=Color.White
+    };
+
+    void RefreshReferenceNotes(){
+        if(Tab!="종합"){referencePanel.Visible=false;return;}
+        referenceGrid.DataSource=db.Run("SELECT i.id ID,p.name 프로젝트,i.title 제목,i.participation 참여구분,i.due 마감일,i.status 상태 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무' AND i.participation='참고' AND i.status<>'완료' ORDER BY i.id DESC");
+        if(referenceGrid.Columns.Contains("ID"))referenceGrid.Columns["ID"].Visible=false;
+        referencePanel.Visible=referenceGrid.Rows.Count>0;
+    }
+
     readonly DataGridView summaryDeliverables=new DataGridView{
         Dock=DockStyle.Bottom,Height=158,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,
         AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,BackgroundColor=Color.White,Visible=false
@@ -258,10 +279,16 @@ partial class Book {
         db.Run("UPDATE "+table+" SET archived="+(archived?"1":"0")+" WHERE id="+quotedId);
     }
 
+    string[] RestoreOptions(bool deliverable){
+        string table=deliverable?"deliverable":"item";
+        string kinds=deliverable||Tab=="종합"?"":" AND r.kind="+Store.Q(Tab);
+        string label=deliverable?"":"r.kind||' / '||";
+        return Options("SELECT r.id||' · '||p.name||' / '||"+label+"r.title FROM "+table+" r JOIN project p ON p.id=r.p WHERE r.archived=1 AND "+Filter("p.id")+kinds+" ORDER BY r.id DESC");
+    }
+
     void RestoreRecord(bool deliverable){
         string table=deliverable?"deliverable":"item";
-        string kinds=deliverable?"":Tab=="종합"?" AND r.kind='업무'":" AND r.kind="+Store.Q(Tab);
-        string id=Pick("복원할 "+(deliverable?"산출물":"기록"),Options("SELECT r.id||' · '||p.name||' / '||r.title FROM "+table+" r JOIN project p ON p.id=r.p WHERE r.archived=1 AND "+Filter("p.id")+kinds+" ORDER BY r.id DESC"));
+        string id=Pick("복원할 "+(deliverable?"산출물":"기록"),RestoreOptions(deliverable));
         if(id==null)return;
         SetArchived(table,Store.Q(id),false);
         RefreshView();

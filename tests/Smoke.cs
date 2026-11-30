@@ -21,6 +21,7 @@ class Smoke {
                     try{
                         book.VerifyLegacyAndRestore(folder);
                         book.SmokeTaskEditor();
+                        book.VerifyParticipation();
                         book.CaptureViews();
                         Console.WriteLine("Task add and edit passed.");
                     }
@@ -68,7 +69,7 @@ partial class Book {
     }
 
     internal void VerifyLegacyAndRestore(string folder){
-        if(db.Run("SELECT 1 FROM item WHERE title='열해석 검토' AND archived=0").Rows.Count!=1)throw new Exception("Legacy row missing");
+        if(db.Run("SELECT 1 FROM item WHERE title='열해석 검토' AND archived=0 AND participation='담당'").Rows.Count!=1)throw new Exception("Legacy row missing");
         if(File.ReadAllText(Abs("attachments/legacy.txt"))!="v1.4.0 attachment")throw new Exception("Legacy attachment changed");
         string near=Store.Q(DateTime.Today.AddDays(7).ToString("yyyy-MM-dd")),far=Store.Q(DateTime.Today.AddDays(8).ToString("yyyy-MM-dd"));
         db.Run("UPDATE item SET review_needed=1,due="+Store.Q(DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"))+" WHERE id=1");
@@ -88,8 +89,13 @@ partial class Book {
         for(int id=1;id<=3;id++){
             SetArchived("item",id.ToString(),true);
             if(db.Run("SELECT 1 FROM item WHERE archived=1 AND id="+id).Rows.Count!=1)throw new Exception("Archive did not hide item");
-            SetArchived("item",id.ToString(),false);
         }
+        var restoreChoices=RestoreOptions(false);
+        foreach(string kind in new[]{"업무","이슈","업무일지"}){
+            if(!restoreChoices.Any(choice=>choice.Contains(" / "+kind+" / ")))throw new Exception("Missing restore choice: "+kind);
+            RestoreTodayRecord(kind);
+        }
+        Console.WriteLine("Today restore menu restored work, issue and diary.");
         SetArchived("deliverable","1",true);
         SetArchived("deliverable","1",false);
         if(db.Run("SELECT 1 FROM item i JOIN link l ON l.i=i.id JOIN history h ON h.i=i.id WHERE i.archived=0").Rows.Count!=3)throw new Exception("Restore lost links or history");
@@ -162,7 +168,59 @@ partial class Book {
         }
     }
 
-    void DriveTaskEditor(bool existing,string title,bool choosePredecessor){
+    void RestoreTodayRecord(string kind){
+        Exception failure=null;
+        using(var timer=new Timer{Interval=100}){
+            timer.Tick+=(sender,args)=>{
+                var dialog=Application.OpenForms.Cast<Form>().FirstOrDefault(form=>form.Text=="복원할 기록");
+                if(dialog==null)return;
+                timer.Stop();
+                try{
+                    var children=dialog.Controls.OfType<FlowLayoutPanel>().SelectMany(panel=>panel.Controls.Cast<Control>()).ToArray();
+                    var combo=children.OfType<ComboBox>().Single();
+                    combo.SelectedItem=combo.Items.Cast<string>().Single(choice=>choice.Contains(" / "+kind+" / "));
+                    children.OfType<Button>().Single(button=>button.Text=="확인").PerformClick();
+                }catch(Exception error){failure=error;dialog.Close();}
+            };
+            timer.Start();
+            RestoreRecord(false);
+        }
+        if(failure!=null)throw failure;
+        if(db.Run("SELECT 1 FROM item WHERE archived=1 AND kind="+Store.Q(kind)+" AND id BETWEEN 1 AND 3").Rows.Count!=0)throw new Exception("Restore did not persist: "+kind);
+    }
+
+    internal void VerifyParticipation(){
+        DriveTaskEditor(false,"지원 업무",false,"지원",true);
+        DriveTaskEditor(false,"기한 없는 참고",false,"참고",false);
+        DriveTaskEditor(false,"기한 있는 참고",false,"참고",true);
+        DriveTaskEditor(false,"완료한 참고",false,"참고",false);
+        string yesterday=Store.Q(DateTime.Today.AddDays(-1).ToString("yyyy-MM-dd"));
+        db.Run("UPDATE item SET start="+yesterday+",due="+yesterday+" WHERE title IN('지원 업무','기한 있는 참고')");
+        db.Run("UPDATE item SET status='완료' WHERE title='완료한 참고'");
+        RefreshView();
+        foreach(string role in new[]{"담당","지원","참고"}){
+            if(!grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells["참여구분"].Value)==role))throw new Exception("Participation missing in schedule: "+role);
+        }
+        var datedReference=db.Run("SELECT id FROM item WHERE title='기한 없는 참고'").Rows[0][0].ToString();
+        DriveTaskEditor(true,"기한 없는 참고 수정",false,null,false,datedReference);
+        if(db.Run("SELECT 1 FROM item WHERE id="+Store.Q(datedReference)+" AND participation='참고' AND due='' AND title='기한 없는 참고 수정'").Rows.Count!=1)throw new Exception("Editing reset participation or optional due date.");
+        anchor=DateTime.Today.AddDays(-2);
+        var gantt=GanttRows().Rows.Cast<DataRow>().ToArray();
+        if(gantt.Any(row=>row["title"].ToString().StartsWith("기한 없는 참고"))||
+           !gantt.Any(row=>row["title"].ToString()=="기한 있는 참고"&&row["participation"].ToString()=="참고")||
+           !gantt.Any(row=>row["title"].ToString()=="지원 업무"&&row["participation"].ToString()=="지원"))throw new Exception("Gantt participation rows incorrect.");
+        tabs.SelectTab(0);
+        if(!referencePanel.Visible||referenceGrid.Rows.Count!=2||referenceGrid.Rows.Cast<DataGridViewRow>().Any(row=>row.Cells["제목"].Value.ToString()=="완료한 참고"))throw new Exception("Reference notes section incorrect.");
+        if(grid.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells["참여구분"].Value)=="참고"))throw new Exception("Reference tasks appeared in the main Today list.");
+        var support=grid.Rows.Cast<DataGridViewRow>().Single(row=>row.Cells["제목"].Value.ToString()=="지원 업무");
+        if(support.Cells["마감"].Value.ToString()!="지연")throw new Exception("Overdue support work not marked overdue.");
+        scheduleView="업무";tabs.SelectTab(1);
+        var reference=grid.Rows.Cast<DataGridViewRow>().Single(row=>row.Cells["제목"].Value.ToString()=="기한 있는 참고");
+        if(reference.Cells["마감"].Value.ToString()!="")throw new Exception("Reference marked overdue in schedule.");
+        Console.WriteLine("Participation defaults, add/edit, optional deadline, Today notes, schedule and Gantt passed.");
+    }
+
+    void DriveTaskEditor(bool existing,string title,bool choosePredecessor,string role=null,bool hasDue=true,string selectedId=null){
         Exception failure=null;
         bool opened=false;
         using(var timer=new Timer{Interval=100}){
@@ -172,12 +230,21 @@ partial class Book {
                 timer.Stop();opened=true;
                 try{
                     ((TextBox)dialog.Controls.Find("taskTitle",true).Single()).Text=title;
+                    var participation=(ComboBox)dialog.Controls.Find("taskParticipation",true).Single();
+                    var due=(DateTimePicker)dialog.Controls.Find("taskDue",true).Single();
+                    if(role!=null){
+                        if(!participation.Visible)throw new Exception("Participation selection is hidden.");
+                        participation.SelectedItem=role;
+                        if(role=="참고"){if(!due.ShowCheckBox)throw new Exception("Reference date is not optional.");due.Checked=hasDue;}
+                    }else if(selectedId!=null&&(participation.Text!="참고"||due.Checked)){
+                        throw new Exception("Existing reference values did not load.");
+                    }
                     if(choosePredecessor)((ComboBox)dialog.Controls.Find("taskPredecessor",true).Single()).SelectedIndex=1;
                     ((Button)dialog.Controls.Find("saveTask",true).Single()).PerformClick();
                 }catch(Exception error){failure=error;dialog.Close();}
             };
             timer.Start();
-            EditItem(existing);
+            EditItem(existing,null,selectedId);
         }
         if(failure!=null)throw failure;
         if(!opened)throw new Exception("Task editor was not shown.");
