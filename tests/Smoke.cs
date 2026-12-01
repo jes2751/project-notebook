@@ -18,6 +18,7 @@ class Smoke {
             Application.SetCompatibleTextRenderingDefault(false);
             Directory.CreateDirectory(folder);
             CreateLegacyDatabase(folder);
+            VerifyFailedDiaryBackup(folder);
             using(var book=new Book(folder)){
                 book.Shown+=(s,e)=>book.BeginInvoke(new Action(()=>{
                     try{
@@ -25,6 +26,7 @@ class Smoke {
                         book.SmokeTaskEditor();
                         book.VerifyParticipation();
                         book.CaptureViews();
+                        book.VerifyDiaryWorkflow(folder);
                         Console.WriteLine("Task add and edit passed.");
                     }
                     catch(Exception error){Console.Error.WriteLine(error);failures++;}
@@ -36,6 +38,20 @@ class Smoke {
         finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
         return failures;
     }
+    static void VerifyFailedDiaryBackup(string folder){
+        string copy=Path.Combine(folder,"migration-failure");
+        Directory.CreateDirectory(Path.Combine(copy,"data"));
+        string path=Path.Combine(copy,"data","workbook.db");
+        File.Copy(Path.Combine(folder,"data","workbook.db"),path);
+        var before=File.ReadAllBytes(path);
+        File.WriteAllText(Path.Combine(copy,"backups"),"not a folder");
+        bool failed=false;
+        try{using(var book=new Book(copy)){}}
+        catch(IOException){failed=true;}
+        if(!failed||!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Backup failure did not leave the existing database untouched.");
+        Console.WriteLine("Failed pre-upgrade backup leaves database unchanged.");
+    }
+
     static void CreateLegacyDatabase(string folder){
         Directory.CreateDirectory(Path.Combine(folder,"data"));
         Directory.CreateDirectory(Path.Combine(folder,"attachments"));
@@ -272,6 +288,85 @@ partial class Book {
         if(!order.SequenceEqual(order.OrderBy(i=>i)))throw new Exception("Today task sort order is incorrect.");
         var upcoming=grid.Rows.Cast<DataGridViewRow>().Where(row=>Convert.ToString(row.Cells["마감"].Value)=="마감 예정").Select(row=>Convert.ToString(row.Cells["마감일"].Value)).ToArray();
         if(!upcoming.SequenceEqual(upcoming.OrderBy(date=>date)))throw new Exception("Upcoming tasks are not in date order.");
+    }
+
+    internal void VerifyDiaryWorkflow(string folder){
+        var date=new DateTime(2026,12,1);
+        string group=NewDiaryGroup(date,"1"),parent=DiaryBullets(group).Rows[0]["id"].ToString();
+        if(!Directory.GetFiles(Path.Combine(folder,"backups"),"before-v1.9.0-*.db").Any())
+            throw new Exception("Missing pre-migration backup.");
+        string backup=Directory.GetFiles(Path.Combine(folder,"backups"),"before-v1.9.0-*.db").Single();
+        using(var prior=new Store(backup,false)){
+            if(prior.Run("SELECT 1 FROM sqlite_master WHERE name='diary_bullet'").Rows.Count!=0||
+               prior.Run("SELECT 1 FROM item WHERE id=1").Rows.Count!=1)throw new Exception("Pre-migration snapshot is incorrect.");
+        }
+        string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
+        Exception failure=null;
+        using(var timer=new Timer{Interval=120}){
+            timer.Tick+=(sender,args)=>{
+                var form=Application.OpenForms.Cast<Form>().FirstOrDefault(window=>window.Text=="업무일지");
+                if(form==null)return;
+                timer.Stop();
+                try{
+                    var input=Descendants(form).OfType<DiaryText>().Single();
+                    input.Text="진동시험 절차서 검토 12/3까지";
+                    input.AddBullet();
+                    input=Descendants(form).OfType<DiaryText>().Last();
+                    input.PasteLines("치구 도면과 체결 위치 비교\r\n시험소에 센서 배치 확인");
+                    var boxes=Descendants(form).OfType<DiaryText>().ToArray();
+                    boxes[1].Indent(1);
+                    Descendants(form).OfType<DiaryText>().Last().Indent(1);
+                    if(!String.IsNullOrEmpty(output)){
+                        SetWindowPos(form.Handle,IntPtr.Zero,0,0,1280,800,0x0416);
+                        form.PerformLayout();
+                        using(var image=new Bitmap(form.Width,form.Height)){
+                            form.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
+                            image.Save(Path.Combine(output,"업무일지-회의메모.png"),ImageFormat.Png);
+                        }
+                    }
+                }catch(Exception error){failure=error;}
+                finally{form.Close();}
+            };
+            timer.Start();
+            OpenDiary(date,group,parent);
+        }
+        if(failure!=null)throw failure;
+        using(var reopened=new Store(Path.Combine(folder,"data","workbook.db"),false)){
+            var saved=reopened.Run("SELECT body,depth FROM diary_bullet WHERE group_id="+Store.Q(group)+" ORDER BY position");
+            if(saved.Rows.Count!=3||saved.Rows[0]["body"].ToString()!="진동시험 절차서 검토 12/3까지"||saved.Rows[1]["depth"].ToString()!="1"||
+                saved.Rows[2]["body"].ToString()!="시험소에 센서 배치 확인")throw new Exception("Auto-save, paste or indentation did not persist.");
+        }
+        if(SuggestedDiaryDue("검토 12/3까지",date)!=new DateTime(2026,12,3)||
+            SuggestedDiaryDue("검토 12/3",date)!=new DateTime(2026,12,3)||SuggestedDiaryDue("12/32",date)!=null)
+            throw new Exception("Date suggestion mismatch.");
+        string task=ConvertDiaryBullet(parent,null);
+        var item=db.Run("SELECT title,p,due,participation,note FROM item WHERE id="+Store.Q(task)).Rows[0];
+        if(item["title"].ToString()!="진동시험 절차서 검토 12/3까지"||item["p"].ToString()!="1"||
+           item["due"].ToString()!=""||item["participation"].ToString()!="담당"||item["note"].ToString()!="")
+            throw new Exception("Conversion persisted unexpected defaults.");
+        bool duplicate=false;
+        try{ConvertDiaryBullet(parent,null);}catch(InputNotice){duplicate=true;}
+        if(!duplicate)throw new Exception("Duplicate task was created.");
+        string child=DiaryBullets(group).Rows[1]["id"].ToString();
+        db.Run("UPDATE diary_bullet SET body='수정된 경위' WHERE id="+Store.Q(child));
+        if(!WorkDiaryContext(task).Contains("수정된 경위")||!DiaryBranchHasWork(parent))throw new Exception("Linked live context is missing.");
+        string dated=ConvertDiaryBullet(child,SuggestedDiaryDue("12/3",date));
+        if(db.Run("SELECT due FROM item WHERE id="+Store.Q(dated)).Rows[0][0].ToString()!="2026-12-03")
+            throw new Exception("Confirmed date not saved.");
+        DeleteDiaryBullet(parent);
+        tabs.SelectTab(0);projects.SelectedValue="0";RefreshView();
+        if(WorkDiary(task)["deleted"].ToString()!="1"||!WorkDiaryContext(task).Contains("수정된 경위")||
+           db.Run("SELECT 1 FROM item WHERE id IN("+task+","+dated+")").Rows.Count!=2||
+           !grid.Rows.Cast<DataGridViewRow>().Any(row=>row.Cells["ID"].Value.ToString()==task))
+            throw new Exception("Deleting a source removed its work or live origin.");
+        Console.WriteLine("Diary autosave/reopen, multiline paste, indentation, conversion, duplicate guard, date confirmation and source deletion passed.");
+    }
+
+    static System.Collections.Generic.IEnumerable<Control> Descendants(Control root){
+        foreach(Control control in root.Controls){
+            yield return control;
+            foreach(var child in Descendants(control))yield return child;
+        }
     }
 
     void RestoreTodayRecord(string kind){
