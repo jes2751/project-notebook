@@ -85,7 +85,7 @@ partial class Book {
         referenceCard=TodayCard("알아둘 것",referenceGrid,"업무 추가에서 참여 구분을 참고로 선택하면 여기에 표시됩니다.");
         diaryCard=TodayCard("오늘 업무일지",todayDiary,"오늘 작성한 일지가 없습니다. 일지 작성을 눌러 기록하세요.");
         diaryActions=new FlowLayoutPanel{Dock=DockStyle.Top,Height=41,WrapContents=false};
-        Button(diaryActions,"일지 작성",()=>EditItem(false,"업무일지"));
+        Button(diaryActions,"일지 열기",()=>OpenDiary(DateTime.Today));
         Button(diaryActions,"이슈 등록",()=>EditItem(false,"이슈"));
         diaryCard.Controls.Add(diaryActions);diaryCard.Controls.SetChildIndex(diaryActions,2);
         foreach(var table in new[]{summaryDeliverables,referenceGrid,todayDiary}){
@@ -231,6 +231,7 @@ partial class Book {
             if(column.Name=="상태"){column.FillWeight=22;column.MinimumWidth=105;}
         }
         todayDiary.DataSource=db.Run("SELECT i.id ID,p.name 프로젝트,i.title 제목,i.note 내용 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무일지' AND i.start="+Store.Q(Today)+" ORDER BY i.id DESC");
+        var count=db.Run("SELECT COUNT(*) AS n FROM diary_group g JOIN project p ON p.id=g.project_id WHERE "+Filter("p.id")+" AND g.day="+Store.Q(Today)).Rows[0][0].ToString();
         if(todayDiary.Columns.Contains("ID"))todayDiary.Columns["ID"].Visible=false;
         SetSideColumns(summaryDeliverables,"산출물");
         SetSideColumns(referenceGrid,"제목");
@@ -256,6 +257,7 @@ partial class Book {
         foreach(Button b in diaryActions.Controls.OfType<Button>())b.Enabled=HasProject();
         ShowTodayCard(taskCard,grid);ShowTodayCard(deliverableCard,summaryDeliverables);
         ShowTodayCard(referenceCard,referenceGrid);ShowTodayCard(diaryCard,todayDiary);
+        ((Label)diaryCard.Tag).Text=count=="0"?"일지 열기를 눌러 회의 메모를 작성하세요.":"오늘 회의/메모 "+count+"개가 있습니다. 일지 열기에서 확인하세요.";
         ArrangeTodayCards();
     }
 
