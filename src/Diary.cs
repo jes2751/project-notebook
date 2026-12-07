@@ -320,7 +320,6 @@ partial class Book {
                 var project=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=215,AccessibleName="검색 프로젝트"};
                 project.DisplayMember="name";project.ValueMember="id";
                 project.DataSource=book.ProjectChoices(all:true,includeArchived:true);
-                project.SelectedIndex=0;
                 var result=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,MultiSelect=false,
                     BackgroundColor=Color.White,SelectionMode=DataGridViewSelectionMode.FullRowSelect,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,
                     ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
@@ -347,7 +346,7 @@ partial class Book {
                 toolbar.Controls.Add(query);toolbar.Controls.Add(project);
                 dialog.AcceptButton=Button(toolbar,"검색",search);
                 Button(toolbar,"불렛 열기",open);
-                project.SelectedIndexChanged+=(sender,args)=>Guard(search);
+                project.SelectedIndexChanged+=(sender,args)=>{if(project.SelectedValue!=null)Guard(search);};
                 result.CellDoubleClick+=(sender,args)=>{if(args.RowIndex>=0)Guard(open);};
                 result.KeyDown+=(sender,args)=>{if(args.KeyCode==Keys.Enter){args.SuppressKeyPress=true;Guard(open);}};
                 dialog.Controls.Add(result);dialog.Controls.Add(toolbar);dialog.Controls.Add(hint);dialog.ActiveControl=query;

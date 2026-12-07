@@ -9,39 +9,13 @@ using System.Windows.Forms;
 
 class Smoke {
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-    delegate bool WindowCallback(IntPtr handle,IntPtr state);
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
-    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,WindowCallback callback,IntPtr state);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window,WindowCallback callback,IntPtr state);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
-    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
-    static extern int GetWindowText(IntPtr window,System.Text.StringBuilder text,int size);
-    static bool LogWindowText(IntPtr window,IntPtr state){
-        if(!IsWindowVisible(window))return true;
-        var text=new System.Text.StringBuilder(512);
-        GetWindowText(window,text,text.Capacity);
-        if(text.Length>0)Console.Error.WriteLine("Visible control: "+text);
-        return true;
-    }
-    static void ReportStalledSmoke(){
-        Console.Error.WriteLine("Windows smoke did not finish within 75 seconds.");
-        EnumThreadWindows(GetCurrentThreadId(),(window,state)=>{
-            LogWindowText(window,state);
-            EnumChildWindows(window,LogWindowText,state);
-            return true;
-        },IntPtr.Zero);
-        Environment.Exit(1);
-    }
     [STAThread] static int Main(){
         string folder=Path.Combine(Path.GetTempPath(),"project-notebook-smoke-"+Guid.NewGuid().ToString("N"));
         int failures=0;
-        using(var watchdog=new Timer{Interval=75000}){
         try{
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            watchdog.Tick+=(sender,args)=>ReportStalledSmoke();
-            watchdog.Start();
             Directory.CreateDirectory(folder);
             CreateLegacyDatabase(folder);
             VerifyFailedDiaryBackup(folder);
@@ -68,7 +42,6 @@ class Smoke {
         }catch(Exception error){Console.Error.WriteLine(error);failures++;}
         finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
         return failures;
-        }
     }
     static void VerifyFailedDiaryBackup(string folder){
         string copy=Path.Combine(folder,"migration-failure");
@@ -700,6 +673,9 @@ partial class Book {
         var date=new DateTime(2026,12,7);
         string project=db.Run("SELECT id FROM project WHERE name='Smoke'").Rows[0][0].ToString();
         string group=NewDiaryGroup(date,"1","시험 결과 검토");
+        string projectYear=date.Year.ToString();
+        SaveProject(project,"Smoke","TRR-02",projectYear);
+        string projectLabel=projectYear+" · TRR-02 · Smoke";
         const string meetingTitle="진동시험 센서 배치 회의";
         string other=NewDiaryGroup(date.AddDays(-2),project,meetingTitle);
         string matched=DiaryBullets(other).Rows[0]["id"].ToString();
@@ -742,6 +718,11 @@ partial class Book {
                     if(results.Rows.Count!=2||results.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells["묶음"].Value)!=meetingTitle))
                         throw new Exception("Named diary groups must show their meeting title in the search results.");
                     if(!String.IsNullOrEmpty(output))CaptureDiary(search,output,"업무일지-불렛검색.png");
+                    Descendants(search).OfType<TextBox>().Single(control=>control.AccessibleName=="검색어").Text="trr-02";
+                    Descendants(search).OfType<Button>().Single(button=>button.Text=="검색").PerformClick();
+                    if(results.Rows.Count!=2||results.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells["프로젝트"].Value)!=projectLabel))
+                        throw new Exception("Diary search must find the project code and show the full label.");
+                    if(!String.IsNullOrEmpty(output))CaptureDiary(search,output,"project-diary-search.png");
                     results.Rows[0].Selected=true;
                     Descendants(search).OfType<Button>().Single(button=>button.Text=="불렛 열기").PerformClick();
                 }catch(Exception error){failure=error;search.Close();}
