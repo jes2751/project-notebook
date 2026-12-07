@@ -38,7 +38,8 @@ partial class Book {
         todayHeader=top;
         var projectButton=top.Controls.OfType<Button>().First();
         top.Controls.Remove(projectButton);projectButton.Dispose();
-        projects.Width=170;projects.Margin=new Padding(3,5,10,3);
+        projects.Width=228;projects.Margin=new Padding(3,5,10,3);
+        ConfigureProjectYear(top);
         sidebar.Width=128;sidebar.BackColor=navy;sidebar.Padding=new Padding(10,20,10,10);
         for(int i=0;i<tabs.TabCount;i++){
             int selected=i;
@@ -230,7 +231,7 @@ partial class Book {
             if(column.Name=="제목")column.FillWeight=58;
             if(column.Name=="상태"){column.FillWeight=22;column.MinimumWidth=105;}
         }
-        todayDiary.DataSource=db.Run("SELECT i.id ID,p.name 프로젝트,i.title 제목,i.note 내용 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무일지' AND i.start="+Store.Q(Today)+" ORDER BY i.id DESC");
+        todayDiary.DataSource=db.Run("SELECT i.id ID,"+ProjectLabel+" 프로젝트,i.title 제목,i.note 내용 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무일지' AND i.start="+Store.Q(Today)+" ORDER BY i.id DESC");
         var count=db.Run("SELECT COUNT(*) AS n FROM diary_group g JOIN project p ON p.id=g.project_id WHERE "+Filter("p.id")+" AND g.day="+Store.Q(Today)).Rows[0][0].ToString();
         if(todayDiary.Columns.Contains("ID"))todayDiary.Columns["ID"].Visible=false;
         SetSideColumns(summaryDeliverables,"산출물");

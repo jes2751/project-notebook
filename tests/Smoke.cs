@@ -20,6 +20,7 @@ class Smoke {
             CreateLegacyDatabase(folder);
             VerifyFailedDiaryBackup(folder);
             VerifyTrialUpgrade(folder);
+            VerifyProjectMetadataUpgrade(folder);
             using(var book=new Book(folder)){
                 book.Shown+=(s,e)=>book.BeginInvoke(new Action(()=>{
                     try{
@@ -27,6 +28,7 @@ class Smoke {
                         book.SmokeTaskEditor();
                         book.VerifyParticipation();
                         book.VerifyZipRegistrationView();
+                        book.VerifyProjectMetadata();
                         book.CaptureViews();
                         book.VerifyDiaryWorkflow(folder);
                         book.VerifyDiarySearch();
@@ -53,6 +55,32 @@ class Smoke {
         catch(IOException){failed=true;}
         if(!failed||!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Backup failure did not leave the existing database untouched.");
         Console.WriteLine("Failed pre-upgrade backup leaves database unchanged.");
+    }
+
+    static void VerifyProjectMetadataUpgrade(string folder){
+        string legacyFolder=Path.Combine(folder,"v110-project-upgrade");
+        CreateLegacyDatabase(legacyFolder);
+        string path=Path.Combine(legacyFolder,"data","workbook.db");
+        using(var old=new Store(path,false)){
+            old.Run("CREATE TABLE diary_group(id INTEGER PRIMARY KEY,day TEXT NOT NULL,project_id INTEGER NOT NULL REFERENCES project(id),title TEXT NOT NULL DEFAULT '');"
+                +"INSERT INTO diary_group VALUES(1,'2026-12-01',1,'기존 회의');"
+                +"UPDATE ver SET ready=0 WHERE id=1; PRAGMA user_version=11000");
+        }
+        var bytes=File.ReadAllBytes(path);
+        string backups=Path.Combine(legacyFolder,"backups");
+        File.WriteAllText(backups,"unavailable");
+        bool failed=false;
+        try{using(var book=new Book(legacyFolder)){book.DisposeSmokeStore();}}
+        catch(IOException){failed=true;}
+        if(!failed||!bytes.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Project upgrade changed the DB before its backup.");
+        File.Delete(backups);
+        using(var book=new Book(legacyFolder)){book.VerifyExistingProjectMetadata();}
+        using(var backup=new Store(Directory.GetFiles(backups,"before-*.db").Single(),false)){
+            if(backup.Run("PRAGMA user_version").Rows[0][0].ToString()!="11000"
+                ||backup.Run("PRAGMA table_info(project)").Rows.Cast<DataRow>().Any(row=>row["name"].ToString()=="project_year"))
+                throw new Exception("Project upgrade backup was made after the schema changed.");
+        }
+        Console.WriteLine("v1.10.0 project migration and failed backup preserve existing IDs, file links, attachments and meetings.");
     }
 
     static void VerifyTrialUpgrade(string folder){
@@ -129,6 +157,96 @@ class Smoke {
 }
 
 partial class Book {
+    internal void VerifyExistingProjectMetadata(){
+        var row=db.Run("SELECT name,project_year,project_code FROM project WHERE id=1").Rows[0];
+        if(row[0].ToString()!="설계 검토"||row[1].ToString()!=""||row[2].ToString()!=""
+            ||db.Run("SELECT 1 FROM link l JOIN ver v ON v.id=l.v WHERE l.i=1 AND v.id=1").Rows.Count!=1
+            ||db.Run("SELECT title FROM diary_group WHERE id=1").Rows[0][0].ToString()!="기존 회의"
+            ||File.ReadAllText(Abs("attachments/legacy.txt"))!="v1.4.0 attachment")
+            throw new Exception("Existing project metadata or references were lost.");
+        db.Dispose();
+    }
+
+    static void ExpectProjectNotice(Action action,string expected){
+        try{action();}
+        catch(InputNotice notice){if(notice.Message.Contains(expected))return;throw;}
+        throw new Exception("Project validation did not reject: "+expected);
+    }
+
+    internal void VerifyProjectMetadata(){
+        var current=DateTime.Today.Year.ToString();
+        var previous=(DateTime.Today.Year-1).ToString();
+        string first=SaveProject(null," 위성 제어기 "," OBC-01 ",current);
+        ExpectProjectNotice(()=>SaveProject(null,"  위성 제어기  ","",previous),DuplicateProjectName);
+        SaveProject(null,"Structure","",current);
+        ExpectProjectNotice(()=>SaveProject(null," structure ","other",previous),DuplicateProjectName);
+        ExpectProjectNotice(()=>SaveProject(null,"열진공 검토"," obc-01 ",current),DuplicateProjectCode);
+        string prior=SaveProject(null,"열진공 검토","obc-01",previous);
+        SaveProject(null,"기구 도면","",current);
+        SaveProject(null,"병행 검토"," ","");
+        string undated=SaveProject(null,"미정 시험"," TRR-01 ","");
+        ExpectProjectNotice(()=>SaveProject(null,"미정 시험 추가"," trr-01 ",""),DuplicateProjectCode);
+        foreach(string invalid in new[]{"2009","210","20A6","１２３４",(DateTime.Today.Year+6).ToString()})
+            ExpectProjectNotice(()=>SaveProject(null,"범위 오류","",invalid),"4자리 숫자");
+        string boundary=SaveProject(null,"연도 하한","", "2010");
+        string future=SaveProject(null,"연도 상한","",(DateTime.Today.Year+5).ToString());
+        ExpectProjectNotice(()=>SaveProject(first,"미정 시험","OBC-01",current),DuplicateProjectName);
+        ExpectProjectNotice(()=>SaveProject(first,"위성 제어기"," obc-01 ",previous),DuplicateProjectCode);
+
+        LoadProjects();projects.SelectedValue=first;
+        string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
+        if(!String.IsNullOrEmpty(output))Directory.CreateDirectory(output);
+        Exception failure=null;
+        bool opened=false;
+        using(var timer=new Timer{Interval=100}){
+            timer.Tick+=(sender,args)=>{
+                var form=Application.OpenForms.Cast<Form>().FirstOrDefault(window=>window.Text=="프로젝트 수정");
+                if(form==null)return;
+                timer.Stop();opened=true;
+                try{
+                    var inputs=Descendants(form).OfType<TextBox>().ToArray();
+                    if(inputs.Length!=3||inputs[1].Text!="OBC-01"||inputs[2].Text!=current)
+                        throw new Exception("Project edit did not show saved name, code and editable year.");
+                    inputs[0].Text="위성 제어기 개량";
+                    inputs[1].Text=" OBC-02 ";
+                    if(!String.IsNullOrEmpty(output))CaptureDiary(form,output,"project-edit.png");
+                    Descendants(form).OfType<Button>().Single(button=>button.Text=="확인").PerformClick();
+                }catch(Exception error){failure=error;form.Close();}
+            };
+            timer.Start();ManageProject(false);
+        }
+        if(failure!=null)throw failure;
+        string expected=current+" · OBC-02 · 위성 제어기 개량";
+        if(!opened||Project!=first||projects.Text!=expected)
+            throw new Exception("Project edit did not update the label or retain the ID.");
+        if(!ProjectYearChoices().Rows.Cast<DataRow>().Select(row=>row["name"].ToString()).SequenceEqual(
+            new[]{"전체 연도",(DateTime.Today.Year+5).ToString(),current,previous,"2010","연도 없음"}))
+            throw new Exception("Project year options are not distinct and newest first.");
+        projectYears.SelectedValue=previous;
+        if(Project!="0"||projects.Items.Count!=2||!ProjectChoices(year:previous).Rows.Cast<DataRow>().Any(row=>row["id"].ToString()==prior))
+            throw new Exception("Selecting a different year did not restrict projects.");
+        projectYears.SelectedValue=NoProjectYear;
+        if(!ProjectChoices(year:NoProjectYear).Rows.Cast<DataRow>().Any(row=>row["id"].ToString()==undated&&row["name"].ToString()=="TRR-01 · 미정 시험")
+            ||ProjectChoices(year:NoProjectYear).Rows.Cast<DataRow>().Any(row=>row["id"].ToString()==boundary||row["id"].ToString()==future))
+            throw new Exception("Undated projects are grouped incorrectly.");
+        projectYears.SelectedValue=current;
+        projects.SelectedValue=first;
+        if(!String.IsNullOrEmpty(output))CaptureDiary(this,output,"project-year-filter.png");
+
+        var date=new DateTime(2026,10,14);
+        string group=NewDiaryGroup(date,first,"센서 정렬 회의");
+        string bullet=DiaryBullets(group).Rows[0]["id"].ToString();
+        db.Run("UPDATE diary_bullet SET body='모델 좌표계 확인' WHERE id="+Store.Q(bullet));
+        foreach(string query in new[]{"obc-02",current}){
+            var result=SearchDiaryBullets(query,"0");
+            if(result.Rows.Count!=1||result.Rows[0]["프로젝트"].ToString()!=expected
+                ||DiaryGroupChoices(date,query).Single().IndexOf(expected,StringComparison.Ordinal)<0)
+                throw new Exception("Diary candidate lookup failed for "+query);
+        }
+        projectYears.SelectedIndex=0;projects.SelectedValue="0";
+        Console.WriteLine("Project name/code duplicates, optional fields, year limits, edit labels, year filtering and diary metadata lookup passed.");
+    }
+
     internal void DisposeSmokeStore(){db.Dispose();}
 
     internal void VerifyRetiredReservationsAndZip(string loose){
