@@ -487,7 +487,7 @@ partial class Book {
         Console.WriteLine("Diary footer and linked/unlinked row buttons fit at 1280x800 with 100% and simulated 125% Windows scaling.");
     }
 
-    void VerifyZipRegistrationView(){
+    internal void VerifyZipRegistrationView(){
         const string model="진동시험 치구 모델";
         string source=Path.Combine(root,model+".zip");
         using(var zip=new ZipArchive(File.Create(source),ZipArchiveMode.Create))
