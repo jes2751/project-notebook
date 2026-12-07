@@ -19,14 +19,17 @@ class Smoke {
             Directory.CreateDirectory(folder);
             CreateLegacyDatabase(folder);
             VerifyFailedDiaryBackup(folder);
+            VerifyTrialUpgrade(folder);
             using(var book=new Book(folder)){
                 book.Shown+=(s,e)=>book.BeginInvoke(new Action(()=>{
                     try{
                         book.VerifyLegacyAndRestore(folder);
                         book.SmokeTaskEditor();
                         book.VerifyParticipation();
+                        book.VerifyZipRegistrationView();
                         book.CaptureViews();
                         book.VerifyDiaryWorkflow(folder);
+                        book.VerifyDiarySearch();
                         Console.WriteLine("Task add and edit passed.");
                     }
                     catch(Exception error){Console.Error.WriteLine(error);failures++;}
@@ -52,6 +55,65 @@ class Smoke {
         Console.WriteLine("Failed pre-upgrade backup leaves database unchanged.");
     }
 
+    static void VerifyTrialUpgrade(string folder){
+        string trial=Path.Combine(folder,"v190-upgrade");
+        CreateLegacyDatabase(trial);
+        string path=Path.Combine(trial,"data","workbook.db");
+        // Populate the exact diary columns used by v1.9.0 before adding the title.
+        using(var legacy=new Store(path,false)){
+            legacy.Run("CREATE TABLE diary_group(id INTEGER PRIMARY KEY,day TEXT NOT NULL,project_id INTEGER NOT NULL REFERENCES project(id));"
+                +"CREATE TABLE diary_bullet(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES diary_group(id),position INTEGER NOT NULL,depth INTEGER NOT NULL DEFAULT 0,body TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,work_id INTEGER UNIQUE REFERENCES item(id));"
+                +"INSERT INTO diary_group VALUES(1,'2026-12-01',1); INSERT INTO diary_bullet VALUES(1,1,0,0,'시험판에 저장한 메모',0,1);"
+                +"INSERT INTO ver(id,d,n,path,ready) VALUES(3,1,3,'attachments/P1/D1/V003/reserved.zip',0); INSERT INTO link VALUES(3,2)");
+        }
+        string loose=Path.Combine(trial,"attachments","P1","D1","V003","reserved.zip");
+        Directory.CreateDirectory(Path.GetDirectoryName(loose));
+        File.WriteAllText(loose,"existing file on disk");
+        string backups=Path.Combine(trial,"backups");
+        var before=File.ReadAllBytes(path);
+        File.WriteAllText(backups,"locked backup location");
+        bool failed=false;
+        try{using(var book=new Book(trial)){}}
+        catch(IOException){failed=true;}
+        if(!failed||!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("The v1.9.0 title migration modified a DB after a failed backup.");
+        File.Delete(backups);
+
+        foreach(bool proceed in new[]{false,true}){
+            bool canceled=false, shown=false;
+            Exception failure=null;
+            using(var timer=new Timer{Interval=100}){
+                timer.Tick+=(sender,args)=>{
+                    var dialog=Application.OpenForms.Cast<Form>().SingleOrDefault(form=>form.Text=="미완료 파일 예약");
+                    if(dialog==null)return;
+                    timer.Stop();
+                    try{
+                        if(!Directory.GetFiles(backups,"before-*.db").Any()||!dialog.Controls.OfType<TextBox>().Any(box=>box.Text.Contains("V003")&&box.Text.Contains("reserved.zip")))
+                            throw new Exception("The reservation was not listed after the backup.");
+                        shown=true;
+                        dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().Single(b=>b.Text==(proceed?"삭제하고 계속":"취소")).PerformClick();
+                    }catch(Exception error){failure=error;dialog.Close();}
+                };
+                timer.Start();
+                try{using(var book=new Book(trial)){book.VerifyRetiredReservationsAndZip(loose);}}
+                catch(OperationCanceledException){canceled=true;}
+            }
+            if(failure!=null)throw failure;
+            if(!shown||canceled==proceed)throw new Exception("The migration did not honor the reservation choice.");
+            if(!proceed&&!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Cancel modified the trial DB.");
+        }
+        int backupsAfter=Directory.GetFiles(backups,"before-*.db").Length;
+        using(var reopened=new Book(trial)){reopened.DisposeSmokeStore();}
+        if(Directory.GetFiles(backups,"before-*.db").Length!=backupsAfter)throw new Exception("The completed upgrade ran twice.");
+        foreach(string snapshot in Directory.GetFiles(backups,"before-*.db")){
+            using(var old=new Store(snapshot,false)){
+                if(old.Run("SELECT 1 FROM ver WHERE id=3 AND ready=0").Rows.Count!=1||
+                   old.Run("PRAGMA table_info(diary_group)").Rows.Cast<DataRow>().Any(row=>row["name"].ToString()=="title"))
+                    throw new Exception("The snapshot was written after reservation deletion or title migration.");
+            }
+        }
+        Console.WriteLine("Trial DB upgrade, backup failure, reservation cancel/confirm, ZIP byte copy, and rerun passed.");
+    }
+
     static void CreateLegacyDatabase(string folder){
         Directory.CreateDirectory(Path.Combine(folder,"data"));
         Directory.CreateDirectory(Path.Combine(folder,"attachments"));
@@ -67,6 +129,27 @@ class Smoke {
 }
 
 partial class Book {
+    internal void DisposeSmokeStore(){db.Dispose();}
+
+    internal void VerifyRetiredReservationsAndZip(string loose){
+        if(!HasColumn("ver","ready")||!HasColumn("diary_group","title")
+            ||db.Run("SELECT 1 FROM ver WHERE id=3 UNION ALL SELECT 1 FROM link WHERE v=3").Rows.Count!=0
+            ||db.Run("SELECT 1 FROM diary_bullet WHERE work_id=1 AND body='시험판에 저장한 메모'").Rows.Count!=1
+            ||db.Run("SELECT title FROM diary_group WHERE id=1").Rows[0][0].ToString()!=""
+            ||db.Run("SELECT 1 FROM ver WHERE id=1 AND ready=1").Rows.Count!=1
+            ||File.ReadAllText(loose)!="existing file on disk")
+            throw new Exception("Reservation cleanup or preservation was incorrect.");
+        string source=Path.Combine(root,"모델.zip");
+        using(var zip=new ZipArchive(File.Create(source),ZipArchiveMode.Create))
+        using(var content=new StreamWriter(zip.CreateEntry("assembly.txt").Open()))content.Write("Example model bundle");
+        SaveProjectFile("1","열해석 모델","CAD 모델·패키지","A","예시",source,"1");
+        string stored=db.Run("SELECT path FROM ver WHERE rev='A'").Rows[0][0].ToString();
+        if(Path.GetFileName(stored)!=Path.GetFileName(source)||Path.GetFileName(Path.GetDirectoryName(stored))!="V004"
+            ||!File.ReadAllBytes(source).SequenceEqual(File.ReadAllBytes(Abs(stored))))
+            throw new Exception("The user ZIP was not preserved byte for byte in the version folder.");
+        db.Dispose();
+    }
+
     internal void CloseAfterSmoke(){ready=false;Close();}
 
     internal void SmokeTaskEditor(){
@@ -147,7 +230,7 @@ partial class Book {
         File.WriteAllText(olderSameDay,"earlier snapshot");
         File.SetLastWriteTimeUtc(olderSameDay,DateTime.UtcNow.AddDays(-1));
         db.Run("UPDATE item SET note='same day update' WHERE id=1");
-        db.Run("INSERT INTO ver(id,d,n,path,ready) VALUES(2,1,2,'attachments/missing.txt',1)");
+        db.Run("INSERT INTO ver(id,d,n,path) VALUES(2,1,2,'attachments/missing.txt')");
         string[] missing;
         string cleanup;
         WriteBackup(out missing,out cleanup);
@@ -293,14 +376,13 @@ partial class Book {
     internal void VerifyDiaryWorkflow(string folder){
         var date=new DateTime(2026,12,1);
         string group=NewDiaryGroup(date,"1"),parent=DiaryBullets(group).Rows[0]["id"].ToString();
-        if(!Directory.GetFiles(Path.Combine(folder,"backups"),"before-v1.9.0-*.db").Any())
+        if(!Directory.GetFiles(Path.Combine(folder,"backups"),"before-*.db").Any())
             throw new Exception("Missing pre-migration backup.");
-        string backup=Directory.GetFiles(Path.Combine(folder,"backups"),"before-v1.9.0-*.db").Single();
+        string backup=Directory.GetFiles(Path.Combine(folder,"backups"),"before-*.db").Single();
         using(var prior=new Store(backup,false)){
             if(prior.Run("SELECT 1 FROM sqlite_master WHERE name='diary_bullet'").Rows.Count!=0||
                prior.Run("SELECT 1 FROM item WHERE id=1").Rows.Count!=1)throw new Exception("Pre-migration snapshot is incorrect.");
         }
-        string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
         Exception failure=null;
         using(var timer=new Timer{Interval=120}){
             timer.Tick+=(sender,args)=>{
@@ -308,6 +390,7 @@ partial class Book {
                 if(form==null)return;
                 timer.Stop();
                 try{
+                    Descendants(form).OfType<TextBox>().Single(box=>box.AccessibleName=="회의/메모 제목").Text="진동시험 준비 회의";
                     var input=Descendants(form).OfType<DiaryText>().Single();
                     input.Text="진동시험 절차서 검토 12/3까지";
                     input.AddBullet();
@@ -316,14 +399,6 @@ partial class Book {
                     var boxes=Descendants(form).OfType<DiaryText>().ToArray();
                     boxes[1].Indent(1);
                     Descendants(form).OfType<DiaryText>().Last().Indent(1);
-                    if(!String.IsNullOrEmpty(output)){
-                        SetWindowPos(form.Handle,IntPtr.Zero,0,0,1280,800,0x0416);
-                        form.PerformLayout();
-                        using(var image=new Bitmap(form.Width,form.Height)){
-                            form.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
-                            image.Save(Path.Combine(output,"업무일지-회의메모.png"),ImageFormat.Png);
-                        }
-                    }
                 }catch(Exception error){failure=error;}
                 finally{form.Close();}
             };
@@ -332,6 +407,8 @@ partial class Book {
         }
         if(failure!=null)throw failure;
         using(var reopened=new Store(Path.Combine(folder,"data","workbook.db"),false)){
+            if(reopened.Run("SELECT title FROM diary_group WHERE id="+Store.Q(group)).Rows[0][0].ToString()!="진동시험 준비 회의")
+                throw new Exception("Meeting title did not survive reopening.");
             var saved=reopened.Run("SELECT body,depth FROM diary_bullet WHERE group_id="+Store.Q(group)+" ORDER BY position");
             if(saved.Rows.Count!=3||saved.Rows[0]["body"].ToString()!="진동시험 절차서 검토 12/3까지"||saved.Rows[1]["depth"].ToString()!="1"||
                 saved.Rows[2]["body"].ToString()!="시험소에 센서 배치 확인")throw new Exception("Auto-save, paste or indentation did not persist.");
@@ -353,6 +430,7 @@ partial class Book {
         string dated=ConvertDiaryBullet(child,SuggestedDiaryDue("12/3",date));
         if(db.Run("SELECT due FROM item WHERE id="+Store.Q(dated)).Rows[0][0].ToString()!="2026-12-03")
             throw new Exception("Confirmed date not saved.");
+        VerifyDiaryLayout(date,group,parent);
         DeleteDiaryBullet(parent);
         tabs.SelectTab(0);projects.SelectedValue="0";RefreshView();
         if(WorkDiary(task)["deleted"].ToString()!="1"||!WorkDiaryContext(task).Contains("수정된 경위")||
@@ -360,6 +438,175 @@ partial class Book {
            !grid.Rows.Cast<DataGridViewRow>().Any(row=>row.Cells["ID"].Value.ToString()==task))
             throw new Exception("Deleting a source removed its work or live origin.");
         Console.WriteLine("Diary autosave/reopen, multiline paste, indentation, conversion, duplicate guard, date confirmation and source deletion passed.");
+    }
+
+    void VerifyDiaryLayout(DateTime date,string group,string bullet){
+        string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
+        Exception failure=null;
+        using(var regular=new Font("Malgun Gothic",10F))
+        using(var enlarged=new Font("Malgun Gothic",12.5F))
+        using(var timer=new Timer{Interval=120}){
+            timer.Tick+=(sender,args)=>{
+                var form=Application.OpenForms.OfType<DiaryWindow>().FirstOrDefault();
+                if(form==null)return;
+                timer.Stop();
+                try{
+                    form.Font=regular;
+                    foreach(int percent in new[]{100,125}){
+                        if(percent==125){
+                            form.Scale(new SizeF(1.25F,1.25F));
+                            form.Font=enlarged;
+                        }
+                        SizePreview(form);
+                        var footer=Descendants(form).OfType<Label>().Single(label=>label.AccessibleName=="업무일지 입력 안내");
+                        int textWidth=footer.ClientSize.Width-footer.Padding.Horizontal;
+                        var needed=TextRenderer.MeasureText(footer.Text,footer.Font);
+                        if(!footer.Text.Contains("Shift+Tab")||textWidth<needed.Width
+                            ||footer.ClientSize.Height-footer.Padding.Vertical<needed.Height
+                            ||!form.ClientRectangle.Contains(footer.Bounds))
+                            throw new Exception("Diary footer is clipped at "+percent+"%.");
+                        var buttons=Descendants(form).OfType<Button>().Where(b=>b.Text=="삭제"||b.Text=="업무 생성됨"||b.Text=="업무로").ToArray();
+                        if(buttons.Length!=6||!buttons.Any(b=>b.Text=="업무 생성됨")||!buttons.Any(b=>b.Text=="업무로"))
+                            throw new Exception("Diary test must contain both linked and unlinked rows.");
+                        foreach(var button in buttons){
+                            var preferred=button.GetPreferredSize(Size.Empty);
+                            var inside=button.Parent.ClientRectangle;
+                            if(!inside.Contains(button.Bounds)||button.Width<preferred.Width||button.Height<preferred.Height
+                                ||!form.RectangleToScreen(form.ClientRectangle).Contains(button.RectangleToScreen(button.ClientRectangle)))
+                                throw new Exception("Diary button is clipped at "+percent+"%: "+button.Text+" "+button.Size+" needs "+preferred);
+                        }
+                        if(!String.IsNullOrEmpty(output))CaptureDiary(form,output,"diary-"+percent+".png");
+                    }
+                }catch(Exception error){failure=error;}
+                finally{form.Close();}
+            };
+            timer.Start();
+            OpenDiary(date,group,bullet);
+        }
+        if(failure!=null)throw failure;
+        Console.WriteLine("Diary footer and linked/unlinked row buttons fit at 1280x800 with 100% and simulated 125% Windows scaling.");
+    }
+
+    internal void VerifyZipRegistrationView(){
+        const string model="진동시험 치구 모델";
+        string source=Path.Combine(root,model+".zip");
+        using(var zip=new ZipArchive(File.Create(source),ZipArchiveMode.Create))
+        using(var contents=new StreamWriter(zip.CreateEntry("example-model.txt").Open()))contents.Write("Example model data");
+
+        projects.SelectedValue="1";
+        fileView="파일·버전";
+        tabs.SelectTab(4);
+        RefreshView();
+        string caption="설계 검토 / 프로젝트 파일 · "+Path.GetFileName(source);
+        bool opened=false;
+        Exception failure=null;
+        using(var timer=new Timer{Interval=100}){
+            timer.Tick+=(sender,args)=>{
+                var dialog=Application.OpenForms.Cast<Form>().FirstOrDefault(form=>form.Text==caption);
+                if(dialog==null)return;
+                timer.Stop();
+                opened=true;
+                try{
+                    Descendants(dialog).OfType<ComboBox>().Single(box=>box.Items.Contains("CAD 모델·패키지")).SelectedItem="CAD 모델·패키지";
+                    var inputs=Descendants(dialog).OfType<TextBox>().ToArray();
+                    inputs[1].Text="A";
+                    inputs[2].Text="초도 설계 모델 보관";
+                    Descendants(dialog).OfType<Button>().Single(button=>button.Text=="확인").PerformClick();
+                }catch(Exception error){failure=error;dialog.Close();}
+            };
+            timer.Start();
+            var payload=new DataObject(DataFormats.FileDrop,new[]{source});
+            var target=grid.PointToScreen(new Point(10,10));
+            typeof(Control).GetMethod("OnDragDrop",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)
+                .Invoke(grid,new object[]{new DragEventArgs(payload,0,target.X,target.Y,DragDropEffects.Copy,DragDropEffects.Copy)});
+        }
+        if(failure!=null)throw failure;
+        if(!opened)throw new Exception("Dropping the ZIP did not open file registration.");
+        var row=grid.Rows.Cast<DataGridViewRow>().Single(r=>Convert.ToString(r.Cells["문서"].Value)==model);
+        var stored=db.Run("SELECT path FROM ver WHERE id="+Store.Q(row.Cells["ID"].Value.ToString())).Rows[0][0].ToString();
+        if(Convert.ToString(row.Cells["파일형식"].Value)!="ZIP"||Convert.ToString(row.Cells["버전"].Value)!="V001"
+            ||Convert.ToString(row.Cells["개정"].Value)!="A"||!File.ReadAllBytes(source).SequenceEqual(File.ReadAllBytes(Abs(stored))))
+            throw new Exception("The ZIP did not appear in Files as the first revision or its contents changed.");
+        string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
+        if(!String.IsNullOrEmpty(output)){
+            Directory.CreateDirectory(output);
+            grid.CurrentCell=row.Cells["문서"];
+            CaptureDiary(this,output,"file-zip-registration.png");
+        }
+        projects.SelectedValue="0";
+        Console.WriteLine("ZIP drop registered V001 and preserved the original bytes; Files grid shows the ZIP and revision.");
+    }
+
+    static void SizePreview(Form form){
+        if(!SetWindowPos(form.Handle,IntPtr.Zero,0,0,1280,800,0x0416)||form.Width!=1280||form.Height!=800)
+            throw new Exception("Preview needs a 1280x800 window.");
+        form.PerformLayout();
+    }
+
+    static void CaptureDiary(Form form,string output,string name){
+        SizePreview(form);
+        using(var image=new Bitmap(form.Width,form.Height)){
+            form.DrawToBitmap(image,new Rectangle(Point.Empty,image.Size));
+            image.Save(Path.Combine(output,name),ImageFormat.Png);
+        }
+    }
+
+    internal void VerifyDiarySearch(){
+        var date=new DateTime(2026,12,7);
+        string project=db.Run("SELECT id FROM project WHERE name='Smoke'").Rows[0][0].ToString();
+        string group=NewDiaryGroup(date,"1","시험 결과 검토");
+        const string meetingTitle="진동시험 센서 배치 회의";
+        string other=NewDiaryGroup(date.AddDays(-2),project,meetingTitle);
+        string matched=DiaryBullets(other).Rows[0]["id"].ToString();
+        db.Run("UPDATE diary_bullet SET body='시험 80A 센서 A1B' WHERE group_id="+Store.Q(group));
+        db.Run("UPDATE diary_bullet SET body='시험 80% 센서 A_B' WHERE id="+Store.Q(matched));
+        InsertDiaryBullet(other,1,1,"센서 예비 채널 A_B");
+        string deleted=InsertDiaryBullet(other,2,0,"삭제된 A_B 80%");
+        DeleteDiaryBullet(deleted);
+        if(SearchDiaryBullets("%","0").Rows.Count!=1||SearchDiaryBullets("_","0").Rows.Count!=2
+            ||SearchDiaryBullets("A_B","1").Rows.Count!=0||SearchDiaryBullets("a_b",project).Rows.Count!=2
+            ||SearchDiaryBullets("80%",project).Rows[0]["bullet_id"].ToString()!=matched
+            ||SearchDiaryBullets("센서","0").Rows[0]["group_id"].ToString()!=group)
+            throw new Exception("Literal %, _, case, project scope, deleted bullets, or dates matched incorrectly.");
+
+        string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
+        Exception failure=null;
+        bool navigated=false;
+        using(var timer=new Timer{Interval=120})
+        using(var searchTimer=new Timer{Interval=120}){
+            timer.Tick+=(sender,args)=>{
+                var diary=Application.OpenForms.Cast<Form>().FirstOrDefault(form=>form.Text=="업무일지");
+                if(diary==null)return;
+                timer.Stop();
+                try{
+                    searchTimer.Start();
+                    Descendants(diary).OfType<Button>().Single(button=>button.Text=="불렛 검색").PerformClick();
+                    var editor=Descendants(diary).OfType<DiaryText>().First();
+                    navigated=editor.Text=="시험 80% 센서 A_B"&&editor.Focused;
+                }catch(Exception error){failure=error;}
+                finally{diary.Close();}
+            };
+            searchTimer.Tick+=(sender,args)=>{
+                var search=Application.OpenForms.Cast<Form>().FirstOrDefault(form=>form.Text=="불렛 검색");
+                if(search==null)return;
+                searchTimer.Stop();
+                try{
+                    Descendants(search).OfType<TextBox>().Single(control=>control.AccessibleName=="검색어").Text="A_B";
+                    Descendants(search).OfType<Button>().Single(button=>button.Text=="검색").PerformClick();
+                    var results=Descendants(search).OfType<DataGridView>().Single();
+                    if(results.Rows.Count!=2||results.Rows.Cast<DataGridViewRow>().Any(row=>Convert.ToString(row.Cells["묶음"].Value)!=meetingTitle))
+                        throw new Exception("Named diary groups must show their meeting title in the search results.");
+                    if(!String.IsNullOrEmpty(output))CaptureDiary(search,output,"업무일지-불렛검색.png");
+                    results.Rows[0].Selected=true;
+                    Descendants(search).OfType<Button>().Single(button=>button.Text=="불렛 열기").PerformClick();
+                }catch(Exception error){failure=error;search.Close();}
+            };
+            timer.Start();
+            OpenDiary(date,group);
+        }
+        if(failure!=null)throw failure;
+        if(!navigated)throw new Exception("Search did not navigate to the original date and bullet.");
+        Console.WriteLine("Meeting title appears in the search grid; literal %, _ and cross-date search navigation passed.");
     }
 
     static System.Collections.Generic.IEnumerable<Control> Descendants(Control root){

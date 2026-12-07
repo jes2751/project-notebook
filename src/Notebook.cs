@@ -20,7 +20,7 @@ class Store : IDisposable {
     static string Utf(IntPtr p){if(p==IntPtr.Zero)return "";int n=0;while(Marshal.ReadByte(p,n)!=0)n++;byte[] b=new byte[n];Marshal.Copy(p,b,0,n);return Encoding.UTF8.GetString(b);}
     public static string Q(string s){return "'"+(s??"").Replace("\0","").Replace("'","''")+"'";}
     public Store(string path,bool initialize=true){if(sqlite3_open16(path,out db)!=0){Dispose();throw new IOException("업무 DB를 열 수 없습니다.");}try{Run("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000");if(initialize)Initialize();}catch{Dispose();throw;}}
-    public void Initialize(){Run("CREATE TABLE IF NOT EXISTS project(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),kind TEXT NOT NULL,title TEXT NOT NULL,stage TEXT,start TEXT,due TEXT,status TEXT,note TEXT,scope TEXT,owner TEXT,priority TEXT); CREATE TABLE IF NOT EXISTS doc(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),name TEXT NOT NULL,UNIQUE(p,name)); CREATE TABLE IF NOT EXISTS ver(id INTEGER PRIMARY KEY,d INTEGER NOT NULL REFERENCES doc(id),n INTEGER NOT NULL,path TEXT NOT NULL UNIQUE,rev TEXT,memo TEXT,stamp TEXT,ready INTEGER DEFAULT 0,size INTEGER DEFAULT 0,UNIQUE(d,n)); CREATE TABLE IF NOT EXISTS link(v INTEGER REFERENCES ver(id),i INTEGER REFERENCES item(id),PRIMARY KEY(v,i)); CREATE TABLE IF NOT EXISTS history(i INTEGER REFERENCES item(id),stamp TEXT,change TEXT);");}
+    public void Initialize(){Run("CREATE TABLE IF NOT EXISTS project(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),kind TEXT NOT NULL,title TEXT NOT NULL,stage TEXT,start TEXT,due TEXT,status TEXT,note TEXT,scope TEXT,owner TEXT,priority TEXT); CREATE TABLE IF NOT EXISTS doc(id INTEGER PRIMARY KEY,p INTEGER NOT NULL REFERENCES project(id),name TEXT NOT NULL,UNIQUE(p,name)); CREATE TABLE IF NOT EXISTS ver(id INTEGER PRIMARY KEY,d INTEGER NOT NULL REFERENCES doc(id),n INTEGER NOT NULL,path TEXT NOT NULL UNIQUE,rev TEXT,memo TEXT,stamp TEXT,size INTEGER DEFAULT 0,UNIQUE(d,n)); CREATE TABLE IF NOT EXISTS link(v INTEGER REFERENCES ver(id),i INTEGER REFERENCES item(id),PRIMARY KEY(v,i)); CREATE TABLE IF NOT EXISTS history(i INTEGER REFERENCES item(id),stamp TEXT,change TEXT);");}
     public DataTable Run(string sql){if(db==IntPtr.Zero)throw new IOException("업무 DB가 닫혔습니다. 프로그램을 다시 열어 주세요.");var t=new DataTable();Callback cb=delegate(IntPtr _,int n,IntPtr vals,IntPtr names){if(t.Columns.Count==0)for(int i=0;i<n;i++)t.Columns.Add(Utf(Marshal.ReadIntPtr(names,i*IntPtr.Size)));var row=t.NewRow();for(int i=0;i<n;i++)row[i]=Utf(Marshal.ReadIntPtr(vals,i*IntPtr.Size));t.Rows.Add(row);return 0;};IntPtr err;if(sqlite3_exec(db,Encoding.UTF8.GetBytes(sql+"\0"),cb,IntPtr.Zero,out err)!=0){string m=Utf(err);sqlite3_free(err);throw new Exception(m);}return t;}
     [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)] static extern IntPtr sqlite3_backup_init(IntPtr target, string targetSchema, IntPtr source, string sourceSchema);
     [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)] static extern int sqlite3_backup_step(IntPtr backup, int pages);
@@ -95,7 +95,7 @@ partial class Book : Form {
             string snapshot=Path.Combine(temp,"workbook.db"), pending=Path.Combine(temp,"backup.zip");
             EnsureBackupSpace();
             db.Snapshot(snapshot);
-            foreach(DataRow document in db.Run("select path from ver where ready=1 union select path from ref_ver").Rows){
+            foreach(DataRow document in db.Run("select path from ver union select path from ref_ver").Rows){
                 string stored=document[0].ToString();
                 if(!File.Exists(Path.Combine(root,stored)))missing.Add(stored);
             }
@@ -179,7 +179,6 @@ partial class Book : Form {
     static Button Button(Control host,string title,Action action){var b=new Button{Text=title,AutoSize=true,Height=31,FlatStyle=FlatStyle.System};b.Click+=(x,y)=>Guard(action);host.Controls.Add(b);return b;}
     bool HasRow(){return grid.CurrentRow!=null && grid.Columns.Contains("ID") && !String.IsNullOrEmpty(Convert.ToString(grid.CurrentRow.Cells["ID"].Value));}
     bool HasProject(){return projects.Items.Count>1;}
-    bool Registered(){return HasRow() && grid.Columns.Contains("상태") && Convert.ToString(grid.CurrentRow.Cells["상태"].Value)=="등록";}
     void Cmd(string title,Action a,Func<bool> enabled=null){var button=Button(commands,title,a);button.Tag=enabled;if(enabled!=null)button.Enabled=enabled();}
     void UpdateCommands(){if(!ready||Disposing||IsDisposed)return;foreach(var b in commands.Controls.OfType<Button>()){var check=b.Tag as Func<bool>;if(check!=null)b.Enabled=check();}}
     bool hasReferences;
@@ -193,8 +192,8 @@ partial class Book : Form {
     static void Need(string value){if(String.IsNullOrWhiteSpace(value))throw new InputNotice("필수 항목을 입력하세요.");}
     string Selected(){var row=grid.CurrentRow;if(row==null||!grid.Columns.Contains("ID")||row.Cells["ID"].Value==null||row.Cells["ID"].Value==DBNull.Value)throw new InputNotice("목록에서 항목을 먼저 선택하세요.");return row.Cells["ID"].Value.ToString();}
     void RefreshView(){if(!ready||IsDisposed||Disposing)return;commands.Controls.Clear();ShowTodayLayout();BuildViewMenu();RefreshReferenceNotes();summaryDeliverables.Visible=Tab=="종합";if(summaryDeliverables.Visible)RefreshDeliverableSummary();hasReferences=db.Run("select 1 from ref_ver where archived=0 limit 1").Rows.Count>0;bool g=Tab=="간트";timeline.Visible=g;grid.Visible=!g;if(g){Cmd("일정 추가",()=>EditItem(false),HasProject);Cmd("이전",()=>{anchor=anchor.AddDays(-span);RefreshView();});Cmd("오늘",()=>{anchor=DateTime.Today;RefreshView();});Cmd("다음",()=>{anchor=anchor.AddDays(span);RefreshView();});Cmd(span==30?"주간 보기":"30일 보기",()=>{span=span==30?7:30;RefreshView();});DrawChart();FinishView();return;}
-    if(Tab=="설계 자료실"){ShowLibrary();FinishView();return;}if(Tab=="산출물"){ShowDeliverables();FinishView();return;}string sql;if(Tab=="파일·버전"){Cmd("파일 추가",()=>Reserve(false),HasProject);Cmd("Pack and Go 경로 복사",()=>Reserve(true),HasProject);Cmd("Pack and Go 등록",Finish,()=>HasRow()&&!Registered());More("종류 변경",()=>ChangeType(false),HasRow);More("이름 변경",()=>ManageFile(false,false),HasRow);More("버전·예약 삭제",()=>ManageFile(false,true),HasRow);More("삭제한 버전 복원",()=>RestoreFile(false),HasProject);More("경로 복사",()=>CopyPath(),HasRow);More("폴더 열기",()=>Folder(Path.GetDirectoryName(Abs(Version()["path"].ToString()))),HasRow);More("기록에 연결",Link,Registered);More("버전 상세",Details,HasRow);More("사본 꺼내기",Extract,Registered);
-    sql="select v.id ID,p.name 프로젝트,d.name 문서,d.category 문서종류,v.path 파일형식,printf('V%03d',v.n) 버전,v.rev 개정,case v.ready when 1 then '등록' else '예약' end 상태,v.memo 변경메모,v.stamp 일시,round(v.size/1048576.0,2) MB from ver v join doc d on v.d=d.id join project p on p.id=d.p where "+Filter("p.id")+" AND v.archived=0 order by v.id desc";}
+    if(Tab=="설계 자료실"){ShowLibrary();FinishView();return;}if(Tab=="산출물"){ShowDeliverables();FinishView();return;}string sql;if(Tab=="파일·버전"){Cmd("파일 추가",()=>AddProjectFile(),HasProject);More("종류 변경",()=>ChangeType(false),HasRow);More("이름 변경",()=>ManageFile(false,false),HasRow);More("버전 삭제",()=>ManageFile(false,true),HasRow);More("삭제한 버전 복원",()=>RestoreFile(false),HasProject);More("경로 복사",()=>CopyPath(),HasRow);More("폴더 열기",()=>Folder(Path.GetDirectoryName(Abs(Version()["path"].ToString()))),HasRow);More("기록에 연결",Link,HasRow);More("버전 상세",Details,HasRow);More("사본 꺼내기",Extract,HasRow);
+    sql="select v.id ID,p.name 프로젝트,d.name 문서,d.category 문서종류,v.path 파일형식,printf('V%03d',v.n) 버전,v.rev 개정,v.memo 변경메모,v.stamp 일시,round(v.size/1048576.0,2) MB from ver v join doc d on v.d=d.id join project p on p.id=d.p where "+Filter("p.id")+" AND v.archived=0 order by v.id desc";}
     else{Cmd(Tab=="종합"?"+ 업무 추가":Tab+" 추가",Tab=="업무일지"?(Action)(()=>OpenDiary(DateTime.Today)):()=>EditItem(false),HasProject);More("선택 기록 편집",()=>EditItem(true),HasRow);More("선택 기록 삭제",RemoveItem,HasRow);More("삭제한 기록 복원",()=>RestoreRecord(false));More("참고자료 연결",LinkLibrary,()=>HasRow()&&hasReferences);More("연결 파일·변경 이력",ItemDetail,HasRow);if(Tab=="업무"||Tab=="종합")More("출처 일지 열기",()=>OpenWorkDiary(Selected()),()=>HasRow()&&WorkDiary(Selected())!=null);string where=Filter("p.id")+" AND i.archived=0";if(Tab!="종합")where+=" and i.kind="+Store.Q(Tab);else where+=" AND ((i.kind='업무' AND i.status<>'완료' AND i.participation<>'참고' AND ("+DueWithinWindow("i.due")+" OR i.review_needed=1 OR EXISTS(SELECT 1 FROM diary_bullet b WHERE b.work_id=i.id)))"
         +" OR (i.kind='이슈' AND i.status<>'해결') )";sql="select i.id ID,p.name 프로젝트,i.kind 유형,i.title 제목,case when i.kind=\'업무\' then i.participation else \'\' end 참여구분,case when i.kind=\'업무\' and i.participation<>\'참고\' and i.due<>\'\' and i.due<"+Store.Q(Today)+" and i.status<>\'완료\' then '지연' "+(Tab=="종합"?"when i.kind='업무' and i.participation<>'참고' and i.due="+Store.Q(Today)+" then '오늘 마감' when i.kind='업무' and i.participation<>'참고' and "+DueWithinWindow("i.due")+" then '마감 예정' ":"")+"else '' "+"end 마감,case when i.review_needed=1 then \'확인 필요\' else \'\' end 확인,coalesce(pre.title||case pre.archived when 1 then ' (삭제됨)' else '' end,'') 선행작업,i.stage 단계,i.scope 조립체_산출물,i.start 시작일,i.due 마감일,i.status 상태,i.priority 우선순위,i.owner 담당,i.note 내용 from item i join project p on p.id=i.p left join item pre on pre.id=i.predecessor where "+where+(Tab=="종합"?TodayTaskOrder():" order by i.due,i.id desc");}
     grid.DataSource=Tab=="파일·버전"?FileList(sql):db.Run(sql);if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;FinishView();}
@@ -225,8 +224,59 @@ partial class Book : Form {
         var choice=Ask("문서 종류 변경 · 모든 버전에 적용",new[]{"문서 종류"},new[]{current},new Dictionary<string,string[]>{{"문서 종류",DocTypes}});
         if(choice==null)return;db.Run("update "+table+" set category="+Store.Q(choice["문서 종류"])+" where id="+id);RefreshView();
     }
-    void Reserve(bool zip,string source=null,string projectId=null,string record=null,string context=null){string p=projectId??Pid();if(p==null)return;string[] docs=Options("select name from doc where p="+p+" and archived_name is null order by name");string newDoc="(새 문서)";string[] choices=new[]{newDoc}.Concat(docs).ToArray();var a=Ask(zip?"Pack and Go 버전 예약" : (context??"파일 버전 등록"),new[]{"문서 선택","새 문서명","새 문서 종류","공식 개정","변경 메모"},new[]{newDoc,source==null?"":Path.GetFileNameWithoutExtension(source),zip?"CAD 모델·패키지":"미분류","",""},new Dictionary<string,string[]>{{"문서 선택",choices},{"새 문서 종류",DocTypes}});if(a==null)return;string name=a["문서 선택"]==newDoc?a["새 문서명"]:a["문서 선택"];Need(name);if(a["문서 선택"]==newDoc && db.Run("select 1 from doc where p="+Store.Q(p)+" and name="+Store.Q(name)+" collate nocase").Rows.Count>0)throw new InputNotice("같은 이름의 문서가 있습니다. 새 버전이라면 문서 선택에서 기존 문서를 선택하세요.");string src=source;if(!zip&&src==null){using(var dlg=new OpenFileDialog()){if(dlg.ShowDialog()!=DialogResult.OK)return;src=dlg.FileName;}}
-    string made=null;db.Run("begin immediate");try{db.Run("insert or ignore into doc(p,name,category) values("+p+","+Store.Q(name)+","+Store.Q(a["새 문서 종류"])+")");string d=db.Run("select id from doc where p="+p+" and name="+Store.Q(name)).Rows[0][0].ToString();int n=Convert.ToInt32(db.Run("select coalesce(max(n),0)+1 from ver where d="+d).Rows[0][0]);string ver="V"+n.ToString("000"),rel=Path.Combine("attachments","P"+p,"D"+d,ver,zip?"PackAndGo_"+ver+".zip":Path.GetFileName(src));string path=Abs(rel);Directory.CreateDirectory(Path.GetDirectoryName(path));if(File.Exists(path))throw new IOException("대상 파일이 이미 존재합니다. 보관 폴더를 확인하세요.");if(!zip){using(var input=File.OpenRead(src))using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){made=path;input.CopyTo(output);}}db.Run("insert into ver(d,n,path,rev,memo,stamp,ready,size) values("+d+","+n+","+Store.Q(rel)+","+Store.Q(a["공식 개정"])+","+Store.Q(a["변경 메모"])+","+Store.Q(Stamp)+","+(zip?"0,0":"1,"+new FileInfo(path).Length)+")");if(record!=null)db.Run("insert into link(v,i) values(last_insert_rowid(),"+Store.Q(record)+")");db.Run("commit");made=null;if(zip){RefreshView();Clipboard.SetText(path);MessageBox.Show("1. 예약 경로를 클립보드에 복사했습니다.\n2. SolidWorks에서 파일 → Pack and Go → ZIP으로 저장을 선택하고 경로를 붙여넣으세요. 도면과 참조 모델 목록을 확인한 뒤 저장하세요.\n3. 업무수첩에서 예약 행을 선택하고 ‘Pack and Go 등록’를 누르세요.\n\n"+path);}}catch{try{db.Run("rollback");}catch{}if(made!=null)File.Delete(made);throw;}RefreshView();}
+    void AddProjectFile(string source=null,string projectId=null,string record=null,string context=null){
+        string project=projectId??Pid();
+        if(project==null)return;
+        const string newDocument="(새 문서)";
+        var documents=new[]{newDocument}.Concat(Options("SELECT name FROM doc WHERE p="+Store.Q(project)+" AND archived_name IS NULL ORDER BY name")).ToArray();
+        var fields=Ask(context??"파일 버전 등록",new[]{"문서 선택","새 문서명","새 문서 종류","공식 개정","변경 메모"},
+            new[]{newDocument,source==null?"":Path.GetFileNameWithoutExtension(source),"미분류","",""},
+            new Dictionary<string,string[]>{{"문서 선택",documents},{"새 문서 종류",DocTypes}});
+        if(fields==null)return;
+        bool isNew=fields["문서 선택"]==newDocument;
+        string name=isNew?fields["새 문서명"]:fields["문서 선택"];
+        Need(name);
+        if(isNew&&db.Run("SELECT 1 FROM doc WHERE p="+Store.Q(project)+" AND name="+Store.Q(name)+" COLLATE NOCASE").Rows.Count>0)
+            throw new InputNotice("같은 이름의 문서가 있습니다. 새 버전이라면 문서 선택에서 기존 문서를 선택하세요.");
+        if(source==null){
+            using(var dialog=new OpenFileDialog{Title="보관할 파일 선택"}){
+                if(dialog.ShowDialog()!=DialogResult.OK)return;
+                source=dialog.FileName;
+            }
+        }
+        SaveProjectFile(project,name,fields["새 문서 종류"],fields["공식 개정"],fields["변경 메모"],source,record);
+        RefreshView();
+    }
+
+    void SaveProjectFile(string project,string name,string category,string revision,string memo,string source,string record){
+        string created=null;
+        try{
+            db.Transaction(()=>{
+                db.Run("INSERT OR IGNORE INTO doc(p,name,category) VALUES("+Store.Q(project)+","+Store.Q(name)+","+Store.Q(category)+")");
+                string document=db.Run("SELECT id FROM doc WHERE p="+Store.Q(project)+" AND name="+Store.Q(name)).Rows[0][0].ToString();
+                int version=Convert.ToInt32(db.Run("SELECT COALESCE(MAX(n),0)+1 FROM ver WHERE d="+Store.Q(document)).Rows[0][0]);
+                string fileName=Path.GetFileName(source), relative, destination;
+                do{
+                    relative=Path.Combine("attachments","P"+project,"D"+document,"V"+version.ToString("000"),fileName);
+                    destination=Abs(relative);
+                    if(!Directory.Exists(Path.GetDirectoryName(destination)))break;
+                    version++;
+                }while(true);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                using(var input=File.OpenRead(source))
+                using(var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                    created=destination;
+                    input.CopyTo(output);
+                }
+                db.Run("INSERT INTO ver(d,n,path,rev,memo,stamp,size) VALUES("+Store.Q(document)+","+version+","+
+                    Store.Q(relative)+","+Store.Q(revision)+","+Store.Q(memo)+","+Store.Q(Stamp)+","+new FileInfo(destination).Length+")");
+                if(record!=null)db.Run("INSERT INTO link(v,i) VALUES(last_insert_rowid(),"+Store.Q(record)+")");
+            });
+        }catch{
+            if(created!=null)File.Delete(created);
+            throw;
+        }
+    }
     void InstallFileDrop(DataGridView grid){
         grid.AllowDrop=true;
         grid.DragEnter+=(sender,e)=>{
@@ -252,18 +302,17 @@ partial class Book : Form {
             foreach(string path in paths){
                 string caption=destination+" · "+Path.GetFileName(path);
                 if(library)AddReference(false,path,caption);
-                else Reserve(false,path,project,item,caption);
+                else AddProjectFile(path,project,item,caption);
             }
         });
     }
     void CopyPath(){Clipboard.SetText(Abs(Version()["path"].ToString()));}
-    void Finish(){var r=Version();if((string)r["ready"]=="1")throw new Exception("이미 등록된 버전입니다.");string path=Abs((string)r["path"]);if(!File.Exists(path))throw new Exception("예약 경로에 ZIP이 없습니다. 경로 복사 후 Pack and Go에서 저장하세요.");using(var stream=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))using(var z=new ZipArchive(stream,ZipArchiveMode.Read)){if(!z.Entries.Any(e=>new[]{".sldasm",".sldprt",".slddrw"}.Contains(Path.GetExtension(e.FullName).ToLowerInvariant())))throw new Exception("ZIP 안에서 SolidWorks 모델 또는 도면을 찾지 못했습니다.");var a=Ask("저장된 ZIP 등록",new[]{"공식 개정","변경 메모"},new[]{(string)r["rev"],(string)r["memo"]});if(a==null)return;db.Run("update ver set ready=1,size="+stream.Length+",stamp="+Store.Q(Stamp)+",rev="+Store.Q(a["공식 개정"])+",memo="+Store.Q(a["변경 메모"])+" where id="+r["id"]);}RefreshView();}
-    void Link(){var r=Version();if((string)r["ready"]!="1")throw new Exception("등록을 완료한 뒤 연결하세요.");string i=Pick("이 버전을 연결할 기록",Options("select id||' · '||kind||' · '||title from item where archived=0 and p="+r["p"]+" order by id desc"));if(i!=null){db.Run("insert or ignore into link values("+r["id"]+","+i+")");Details();}}
+    void Link(){var r=Version();string i=Pick("이 버전을 연결할 기록",Options("select id||' · '||kind||' · '||title from item where archived=0 and p="+r["p"]+" order by id desc"));if(i!=null){db.Run("insert or ignore into link values("+r["id"]+","+i+")");Details();}}
     void Details(){var r=Version();string[] refs=Options("select kind||' · '||title from item join link on i=id where v="+r["id"]);MessageBox.Show(r["name"]+" · V"+Convert.ToInt32(r["n"]).ToString("000")+" · "+r["rev"]+"\n"+r["memo"]+"\n\n"+Abs((string)r["path"])+"\n\n연결된 기록\n"+String.Join("\n",refs),"버전 상세");}
     void ItemDetail(){string i=Selected();ShowRecordDetails("연결된 파일\n"+String.Join("\n",Options("select d.name||' · '||printf('V%03d',n)||' · '||rev from link l join ver v on v.id=l.v join doc d on d.id=v.d where l.i="+i+" AND v.archived=0"))+"\n\n연결된 참고자료\n"+String.Join("\n",Options("select "+RefLabel+" from ref_link l join ref_ver v on l.v=v.id join ref_doc d on d.id=v.d where l.i="+i+" AND v.archived=0"))+"\n\n변경 이력\n"+String.Join("\n",Options("select stamp||' · '||change from history where i="+i+" order by rowid desc")));}
-    void Extract(){var r=Version();if((string)r["ready"]!="1")throw new Exception("아직 예약 상태입니다.");string src=Abs((string)r["path"]);using(var dlg=new SaveFileDialog{FileName=Path.GetFileName(src),OverwritePrompt=false}){if(dlg.ShowDialog()!=DialogResult.OK)return;string dest=Path.GetFullPath(dlg.FileName);if(dest.StartsWith(Path.Combine(root,"attachments")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("보관 폴더 밖의 작업 위치를 선택하세요.");File.Copy(src,dest,false);MessageBox.Show("사본을 저장했습니다. ZIP은 별도 작업 폴더에 풀어 사용하세요.");}}
+    void Extract(){var r=Version();string src=Abs((string)r["path"]);using(var dlg=new SaveFileDialog{FileName=Path.GetFileName(src),OverwritePrompt=false}){if(dlg.ShowDialog()!=DialogResult.OK)return;string dest=Path.GetFullPath(dlg.FileName);if(dest.StartsWith(Path.Combine(root,"attachments")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new Exception("보관 폴더 밖의 작업 위치를 선택하세요.");File.Copy(src,dest,false);MessageBox.Show("사본을 저장했습니다.");}}
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [STAThread]static void Main(){SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Guard(()=>{string dir=AppDomain.CurrentDomain.BaseDirectory;Directory.CreateDirectory(Path.Combine(dir,"data"));string version=Path.Combine(dir,"VERSION");
         if(File.Exists(version)&&File.ReadAllText(version).Trim()!=AppVersion)throw new InputNotice("실행 파일과 VERSION의 버전이 다릅니다. 같은 GitHub Release ZIP에서 Notebook.exe와 VERSION을 함께 복사해 주세요.");
-        using(var locked=LockSession(dir))Application.Run(new Book(dir));});}
+        using(var locked=LockSession(dir)){try{Application.Run(new Book(dir));}catch(OperationCanceledException){}}});}
 }
