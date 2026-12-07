@@ -218,25 +218,38 @@ partial class Book {
         readonly ComboBox groups=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=300};
         readonly TableLayoutPanel rows=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,ColumnCount=1};
         readonly Panel body=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(12)};
-        readonly Label status=new Label{Dock=DockStyle.Bottom,Height=28,Padding=new Padding(12,3,0,0)};
+        readonly Label status=new Label{Dock=DockStyle.Bottom,Padding=new Padding(12,6,12,6),
+            TextAlign=ContentAlignment.MiddleLeft,AccessibleName="업무일지 입력 안내"};
         readonly Dictionary<string,string> pending=new Dictionary<string,string>();
         readonly Dictionary<string,string> pendingTitles=new Dictionary<string,string>();
         bool binding;
 
         public DiaryWindow(Book parent,DateTime initial,string group,string bullet){
             book=parent;Text="업무일지";Font=book.Font;Size=new Size(1000,650);MinimumSize=new Size(620,380);
+            AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             StartPosition=FormStartPosition.CenterParent;BackColor=book.paper;
             day.Value=initial;
-            var top=new FlowLayoutPanel{Dock=DockStyle.Top,Height=48,Padding=new Padding(10,7,0,0),AutoScroll=true};
+            var top=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+                Padding=new Padding(10,7,0,4)};
             Button(top,"‹ 전날",()=>day.Value=day.Value.AddDays(-1));top.Controls.Add(day);Button(top,"다음 날 ›",()=>day.Value=day.Value.AddDays(1));
             Button(top,"+ 회의/메모 추가",AddGroup);top.Controls.Add(groups);Button(top,"불렛 검색",FindBullets);
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             body.Controls.Add(rows);
             Controls.Add(body);Controls.Add(top);Controls.Add(status);
+            status.TextChanged+=(sender,args)=>SizeStatus();
+            status.FontChanged+=(sender,args)=>SizeStatus();
+            ClientSizeChanged+=(sender,args)=>SizeStatus();
+            SizeStatus();
             day.ValueChanged+=(sender,args)=>{if(!binding)Guard(()=>LoadGroups(null,null));};
             groups.SelectedIndexChanged+=(sender,args)=>{if(!binding)Guard(()=>LoadRows(null));};
             FormClosing+=(sender,args)=>{if(!Flush()){args.Cancel=true;MessageBox.Show(this,"저장하지 못한 입력이 있습니다. 저장 공간과 접근 권한을 확인한 뒤 다시 닫아 주세요.");}};
             Shown+=(sender,args)=>Guard(()=>LoadGroups(group,bullet));
+        }
+
+        void SizeStatus(){
+            int width=Math.Max(1,ClientSize.Width-status.Padding.Horizontal);
+            var text=TextRenderer.MeasureText(status.Text,status.Font,new Size(width,Int32.MaxValue),TextFormatFlags.WordBreak);
+            status.Height=Math.Max(status.Font.Height,text.Height)+status.Padding.Vertical;
         }
 
         bool Flush(){
@@ -377,17 +390,28 @@ partial class Book {
             }finally{rows.ResumeLayout();}
         }
 
+        static Button BulletButton(TableLayoutPanel line,int column,string text,Action action){
+            var button=Button(line,text,action);
+            button.AutoSizeMode=AutoSizeMode.GrowAndShrink;
+            button.Padding=new Padding(6,3,6,3);
+            button.Anchor=AnchorStyles.Left;
+            line.SetCellPosition(button,new TableLayoutPanelCellPosition(column,0));
+            return button;
+        }
+
         void AddRow(string group,DataRow row,string selected){
             string id=row["id"].ToString(),work=row["work_id"].ToString();
             int depth=Int32.Parse(row["depth"].ToString());
-            var line=new TableLayoutPanel{Height=38,ColumnCount=4,BackColor=Color.White,Padding=new Padding(7+depth*18,2,4,2)};
+            var line=new TableLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=4,RowCount=1,
+                BackColor=Color.White,Padding=new Padding(7+depth*18,3,4,3)};
+            line.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,22));
             line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,83));
-            line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,56));
+            line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var input=new DiaryText{Dock=DockStyle.Fill,Text=pending.ContainsKey(id)?pending[id]:row["body"].ToString(), AccessibleName="불렛 내용"};
             line.Controls.Add(new Label{Text="•",AutoSize=true,Padding=new Padding(2,4,0,0)},0,0);line.Controls.Add(input,1,0);
-            var make=Button(line,work==""?"업무로":"업무 생성됨",()=>{
+            var make=BulletButton(line,2,work==""?"업무로":"업무 생성됨",()=>{
                 if(!Flush())return;
                 string title=input.Text.Trim();Need(title);
                 DateTime? due=SuggestedDiaryDue(title,day.Value.Date);
@@ -399,7 +423,7 @@ partial class Book {
                 book.ConvertDiaryBullet(id,due);LoadRows(id);
             });
             make.Enabled=work=="";
-            Button(line,"삭제",()=>{
+            BulletButton(line,3,"삭제",()=>{
                 bool linked=book.DiaryBranchHasWork(id);
                 string prompt=linked?"불렛과 하위 메모를 지웁니다. 이 불렛에서 만든 업무는 유지됩니다.":"불렛과 하위 메모를 지울까요?";
                 if(!Flush()||MessageBox.Show(this,prompt,"불렛 삭제",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
