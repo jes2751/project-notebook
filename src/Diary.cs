@@ -291,7 +291,10 @@ partial class Book {
                 project.SelectedIndex=0;
                 var result=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,MultiSelect=false,
                     BackgroundColor=Color.White,SelectionMode=DataGridViewSelectionMode.FullRowSelect,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,
-                    AccessibleName="불렛 검색 결과"};
+                    ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+                    ColumnHeadersHeight=TextRenderer.MeasureText("불렛",Font).Height+14,
+                    AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.None,AccessibleName="불렛 검색 결과"};
+                result.RowTemplate.Height=TextRenderer.MeasureText("불렛",Font).Height+10;
                 var hint=new Label{Dock=DockStyle.Bottom,Height=32,Padding=new Padding(10,5,0,0),Text="검색어를 입력하세요."};
                 Action search=()=>{
                     var matches=book.SearchDiaryBullets(query.Text,project.SelectedItem.ToString().Split(' ')[0]);
