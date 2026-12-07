@@ -94,8 +94,12 @@ partial class Book {
     }
 
 
+    bool HasColumn(string table,string name){
+        return db.Run("PRAGMA table_info("+table+")").Rows.Cast<DataRow>().Any(r=>r["name"].ToString()==name);
+    }
+
     void EnsureColumn(string table,string name,string type){
-        if(!db.Run("PRAGMA table_info("+table+")").Rows.Cast<DataRow>().Any(r=>r["name"].ToString()==name)){
+        if(!HasColumn(table,name)){
             db.Run("ALTER TABLE "+table+" ADD COLUMN "+name+" "+type);
         }
     }
@@ -154,8 +158,7 @@ partial class Book {
         if(remove){
             string id=Store.Q(entry["id"].ToString());
             string versions=library?"ref_ver":"ver";
-            bool reservation=!library&&entry["ready"].ToString()=="0";
-            if(!ConfirmRemoval("‘"+name+"’의 선택한 "+(reservation?"ZIP 예약":"버전")+"을 삭제할까요? 목록과 연결 기록에서 숨기며, 복원하면 기존 연결도 다시 표시됩니다."))return;
+            if(!ConfirmRemoval("‘"+name+"’의 선택한 버전을 삭제할까요? 목록과 연결 기록에서 숨기며, 복원하면 기존 연결도 다시 표시됩니다."))return;
             db.Transaction(()=>{
                 db.Run("UPDATE "+versions+" SET archived=1 WHERE id="+id);
                 ArchiveEmptyDocuments(library);
@@ -203,7 +206,7 @@ partial class Book {
         string joins=" FROM "+versions+" v JOIN "+docs+" d ON d.id=v.d"+(library?"":" JOIN project p ON p.id=d.p");
         string scope=library?"1=1":Filter("p.id");
         string label="COALESCE(d.archived_name,d."+nameColumn+")";
-        string selected=Pick("복원할 파일 버전 또는 예약",Options("SELECT v.id||' · '||"+(library?"":"p.name||' / '||")+label+"||' · '||printf('V%03d',v.n)"+joins+" WHERE v.archived=1 AND "+scope+" ORDER BY v.id DESC"));
+        string selected=Pick("복원할 파일 버전",Options("SELECT v.id||' · '||"+(library?"":"p.name||' / '||")+label+"||' · '||printf('V%03d',v.n)"+joins+" WHERE v.archived=1 AND "+scope+" ORDER BY v.id DESC"));
         if(selected==null)return;
         string id=Store.Q(selected);
         var row=db.Run("SELECT d.id, d.archived_name,"+label+(library?"":",d.p")+joins+" WHERE v.id="+id).Rows[0];
@@ -328,3 +331,4 @@ partial class Book {
         }
     }
 }
+

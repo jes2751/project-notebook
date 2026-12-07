@@ -10,36 +10,88 @@ using System.Windows.Forms;
 partial class Book {
     static string DiaryDay(DateTime date){return date.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);}
 
+    const int NotebookSchema = 11000;
+
     void InitializeNotebook(bool existing){
-        bool needsDiary=db.Run("SELECT 1 FROM sqlite_master WHERE type='table' AND name='diary_bullet'").Rows.Count==0;
-        if(existing&&needsDiary){
-            string folder=Path.Combine(root,"backups");
-            Directory.CreateDirectory(folder);
-            string backup=Path.Combine(folder,"before-v1.9.0-"+DateTime.Now.ToString("yyyyMMdd-HHmmssfff")+"-"+Guid.NewGuid().ToString("N")+".db");
-            string pending=backup+".tmp";
-            try{db.Snapshot(pending);File.Move(pending,backup);}
-            catch(Exception error){
-                try{File.Delete(pending);}catch(IOException){}catch(UnauthorizedAccessException){}
-                throw new IOException("업무일지 업데이트 전 DB 백업에 실패했습니다. DB를 변경하지 않았습니다. "+error.Message,error);
-            }
-        }
+        int schema=Convert.ToInt32(db.Run("PRAGMA user_version").Rows[0][0]);
+        if(schema==NotebookSchema)return;
+        if(schema>NotebookSchema)throw new InputNotice("이 데이터베이스는 더 최신 버전의 업무수첩으로 열어 주세요.");
+
+        string backup=existing?BackupBeforeUpgrade():null;
+        // Read the retired column only while importing databases made before file reservations were removed.
+        var reservations=HasColumn("ver","ready")?db.Run(
+            "SELECT v.id,p.name AS project,d.name AS document,v.n,v.path FROM ver v "
+            +"JOIN doc d ON d.id=v.d JOIN project p ON p.id=d.p WHERE COALESCE(v.ready,0)=0 ORDER BY p.name,d.name,v.n")
+            :new DataTable();
+        if(reservations.Rows.Count>0&&!ConfirmRetiredReservations(reservations,backup))
+            throw new OperationCanceledException();
+
         db.Transaction(()=>{
+            foreach(DataRow row in reservations.Rows){
+                string id=Store.Q(row["id"].ToString());
+                db.Run("DELETE FROM link WHERE v="+id+"; DELETE FROM ver WHERE id="+id);
+            }
             db.Initialize();InitLibrary();InitManagement();
             db.Run("CREATE TABLE IF NOT EXISTS diary_group(id INTEGER PRIMARY KEY,day TEXT NOT NULL,project_id INTEGER NOT NULL REFERENCES project(id));"
                 +"CREATE INDEX IF NOT EXISTS diary_group_day ON diary_group(day,id);"
                 +"CREATE TABLE IF NOT EXISTS diary_bullet(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES diary_group(id),position INTEGER NOT NULL,depth INTEGER NOT NULL DEFAULT 0,body TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,work_id INTEGER UNIQUE REFERENCES item(id));"
                 +"CREATE INDEX IF NOT EXISTS diary_bullet_order ON diary_bullet(group_id,position);");
+            EnsureColumn("diary_group","title","TEXT NOT NULL DEFAULT ''");
+            db.Run("PRAGMA user_version="+NotebookSchema);
         });
     }
 
-    string NewDiaryGroup(DateTime date,string project){
+    string BackupBeforeUpgrade(){
+        string folder=Path.Combine(root,"backups");
+        string backup=Path.Combine(folder,"before-"+AppVersion+"-"+DateTime.Now.ToString("yyyyMMdd-HHmmssfff")+"-"+Guid.NewGuid().ToString("N")+".db");
+        string pending=backup+".tmp";
+        try{
+            Directory.CreateDirectory(folder);
+            db.Snapshot(pending);
+            File.Move(pending,backup);
+            return backup;
+        }catch(Exception error){
+            try{File.Delete(pending);}catch(IOException){}catch(UnauthorizedAccessException){}
+            throw new IOException("업그레이드 전 DB 백업에 실패했습니다. DB를 변경하지 않았습니다. "+error.Message,error);
+        }
+    }
+
+    static bool ConfirmRetiredReservations(DataTable reservations,string backup){
+        using(var dialog=new Form{Text="미완료 파일 예약",Size=new Size(820,475),MinimumSize=new Size(520,350),StartPosition=FormStartPosition.CenterScreen,Font=new Font("Malgun Gothic",10)}){
+            var notice=new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Top,Height=86,ScrollBars=ScrollBars.Vertical,
+                Text="미완료 예약 "+reservations.Rows.Count+"건이 있습니다. ‘삭제하고 계속’을 누르면 아래 예약 기록만 제거하고 업그레이드합니다. 디스크에 이미 저장한 파일은 보존됩니다."
+                    +Environment.NewLine+"DB 백업: "+backup};
+            var list=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Both,WordWrap=false,
+                Text=String.Join(Environment.NewLine,reservations.Rows.Cast<DataRow>().Select(row=>row["project"]+" / "+row["document"]
+                    +" / V"+Convert.ToInt32(row["n"]).ToString("000")+" / "+row["path"]))};
+            var actions=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=48,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(8)};
+            var cancel=new Button{Text="취소",AutoSize=true,DialogResult=DialogResult.Cancel};
+            var proceed=new Button{Text="삭제하고 계속",AutoSize=true,DialogResult=DialogResult.OK};
+            actions.Controls.Add(cancel);actions.Controls.Add(proceed);
+            dialog.Controls.Add(list);dialog.Controls.Add(notice);dialog.Controls.Add(actions);
+            dialog.CancelButton=cancel;dialog.ActiveControl=cancel;
+            return dialog.ShowDialog()==DialogResult.OK;
+        }
+    }
+
+    string NewDiaryGroup(DateTime date,string project,string title=""){
         string group=null;
         db.Transaction(()=>{
-            db.Run("INSERT INTO diary_group(day,project_id) VALUES("+Store.Q(DiaryDay(date))+","+Store.Q(project)+")");
+            db.Run("INSERT INTO diary_group(day,project_id,title) VALUES("+Store.Q(DiaryDay(date))+","+Store.Q(project)+","+Store.Q(title.Trim())+")");
             group=db.Run("SELECT last_insert_rowid()").Rows[0][0].ToString();
             db.Run("INSERT INTO diary_bullet(group_id,position,body) VALUES("+Store.Q(group)+",0,'')");
         });
         return group;
+    }
+
+    const string DiaryGroupLabel="CASE WHEN g.title='' THEN '회의·메모 '||g.id ELSE g.title END";
+
+    DataTable SearchDiaryBullets(string query,string project){
+        query=query.Trim();
+        return db.Run("SELECT b.id AS bullet_id,g.id AS group_id,g.day AS 날짜,COALESCE(p.archived_name,p.name) AS 프로젝트,"
+            +DiaryGroupLabel+" AS 묶음,b.body AS 불렛 FROM diary_bullet b JOIN diary_group g ON g.id=b.group_id "
+            +"JOIN project p ON p.id=g.project_id WHERE b.deleted=0 AND "+(query.Length==0?"0":"instr(lower(b.body),lower("+Store.Q(query)+"))>0")
+            +(project=="0"?"":" AND g.project_id="+Store.Q(project))+" ORDER BY g.day DESC,g.id DESC,b.position,b.id");
     }
 
     DataTable DiaryBullets(string group,bool includeDeleted=false){
@@ -168,6 +220,7 @@ partial class Book {
         readonly Panel body=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(12)};
         readonly Label status=new Label{Dock=DockStyle.Bottom,Height=28,Padding=new Padding(12,3,0,0)};
         readonly Dictionary<string,string> pending=new Dictionary<string,string>();
+        readonly Dictionary<string,string> pendingTitles=new Dictionary<string,string>();
         bool binding;
 
         public DiaryWindow(Book parent,DateTime initial,string group,string bullet){
@@ -176,11 +229,11 @@ partial class Book {
             day.Value=initial;
             var top=new FlowLayoutPanel{Dock=DockStyle.Top,Height=48,Padding=new Padding(10,7,0,0),AutoScroll=true};
             Button(top,"‹ 전날",()=>day.Value=day.Value.AddDays(-1));top.Controls.Add(day);Button(top,"다음 날 ›",()=>day.Value=day.Value.AddDays(1));
-            Button(top,"+ 회의/메모 추가",AddGroup);top.Controls.Add(groups);
+            Button(top,"+ 회의/메모 추가",AddGroup);top.Controls.Add(groups);Button(top,"불렛 검색",FindBullets);
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             body.Controls.Add(rows);
             Controls.Add(body);Controls.Add(top);Controls.Add(status);
-            day.ValueChanged+=(sender,args)=>Guard(()=>LoadGroups(null,null));
+            day.ValueChanged+=(sender,args)=>{if(!binding)Guard(()=>LoadGroups(null,null));};
             groups.SelectedIndexChanged+=(sender,args)=>{if(!binding)Guard(()=>LoadRows(null));};
             FormClosing+=(sender,args)=>{if(!Flush()){args.Cancel=true;MessageBox.Show(this,"저장하지 못한 입력이 있습니다. 저장 공간과 접근 권한을 확인한 뒤 다시 닫아 주세요.");}};
             Shown+=(sender,args)=>Guard(()=>LoadGroups(group,bullet));
@@ -191,6 +244,10 @@ partial class Book {
                 foreach(var entry in pending.ToArray()){
                     book.db.Run("UPDATE diary_bullet SET body="+Store.Q(entry.Value)+" WHERE id="+Store.Q(entry.Key)+" AND deleted=0");
                     pending.Remove(entry.Key);
+                }
+                foreach(var entry in pendingTitles.ToArray()){
+                    book.db.Run("UPDATE diary_group SET title="+Store.Q(entry.Value.Trim())+" WHERE id="+Store.Q(entry.Key));
+                    pendingTitles.Remove(entry.Key);
                 }
                 status.ForeColor=Color.DimGray;status.Text="자동 저장 · Enter 새 불렛 · Tab 들여쓰기 · Shift+Tab 내어쓰기";
                 return true;
@@ -204,8 +261,8 @@ partial class Book {
             if(choices.Length==0){MessageBox.Show(this,"프로젝트를 먼저 추가하세요.");return;}
             var last=book.db.Run("SELECT project_id FROM diary_group ORDER BY id DESC LIMIT 1");
             string preferred=last.Rows.Count==0?book.Project:last.Rows[0][0].ToString();
-            var selection=Ask("회의/메모 프로젝트",new[]{"프로젝트"},new[]{choices.FirstOrDefault(x=>x.StartsWith(preferred+" · "))??choices[0]},new Dictionary<string,string[]>{{"프로젝트",choices}});
-            if(selection!=null)LoadGroups(book.NewDiaryGroup(day.Value,selection["프로젝트"].Split(' ')[0]),null);
+            var selection=Ask("회의/메모 추가",new[]{"프로젝트","제목 (선택)"},new[]{choices.FirstOrDefault(x=>x.StartsWith(preferred+" · "))??choices[0],""},new Dictionary<string,string[]>{{"프로젝트",choices}});
+            if(selection!=null)LoadGroups(book.NewDiaryGroup(day.Value,selection["프로젝트"].Split(' ')[0],selection["제목 (선택)"]),null);
         }
 
         string GroupId(){return groups.SelectedItem==null?null:groups.SelectedItem.ToString().Split(' ')[0];}
@@ -214,13 +271,76 @@ partial class Book {
             binding=true;
             try{
                 groups.Items.Clear();
-                groups.Items.AddRange(book.Options("SELECT g.id||' · '||COALESCE(p.archived_name,p.name)||' / 회의·메모 '||g.id FROM diary_group g JOIN project p ON p.id=g.project_id WHERE g.day="+Store.Q(DiaryDay(day.Value))+" ORDER BY g.id"));
+                groups.Items.AddRange(book.Options("SELECT g.id||' · '||COALESCE(p.archived_name,p.name)||' / '||("+DiaryGroupLabel+") FROM diary_group g JOIN project p ON p.id=g.project_id WHERE g.day="+Store.Q(DiaryDay(day.Value))+" ORDER BY g.id"));
                 if(groups.Items.Count>0){
                     groups.SelectedItem=groups.Items.Cast<string>().FirstOrDefault(x=>x.StartsWith(selected+" · "));
                     if(groups.SelectedIndex<0)groups.SelectedIndex=0;
                 }
             }finally{binding=false;}
             LoadRows(bullet);
+        }
+
+        void FindBullets(){
+            if(!Flush())return;
+            using(var dialog=new Form{Text="불렛 검색",Font=Font,Size=new Size(930,500),MinimumSize=new Size(620,360),StartPosition=FormStartPosition.CenterParent,BackColor=book.paper}){
+                var toolbar=new FlowLayoutPanel{Dock=DockStyle.Top,Height=48,Padding=new Padding(9,7,0,0)};
+                var query=new TextBox{Width=260,AccessibleName="검색어"};
+                var project=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=215,AccessibleName="검색 프로젝트"};
+                project.Items.Add("0 · 전체 프로젝트");
+                project.Items.AddRange(book.Options("SELECT id||' · '||COALESCE(archived_name,name) FROM project ORDER BY archived,name"));
+                project.SelectedIndex=0;
+                var result=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,MultiSelect=false,
+                    BackgroundColor=Color.White,SelectionMode=DataGridViewSelectionMode.FullRowSelect,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,
+                    AccessibleName="불렛 검색 결과"};
+                var hint=new Label{Dock=DockStyle.Bottom,Height=32,Padding=new Padding(10,5,0,0),Text="검색어를 입력하세요."};
+                Action search=()=>{
+                    var matches=book.SearchDiaryBullets(query.Text,project.SelectedItem.ToString().Split(' ')[0]);
+                    result.DataSource=matches;
+                    if(matches.Rows.Count>0){
+                        result.Columns["bullet_id"].Visible=false;result.Columns["group_id"].Visible=false;
+                        result.Columns["날짜"].FillWeight=15;result.Columns["프로젝트"].FillWeight=22;result.Columns["묶음"].FillWeight=25;result.Columns["불렛"].FillWeight=48;
+                        result.ClearSelection();
+                    }
+                    hint.Text=query.Text.Trim()==""?"검색어를 입력하세요.":matches.Rows.Count==0?"일치하는 불렛이 없습니다.":matches.Rows.Count+"건 · 결과를 선택해 원본 불렛을 엽니다.";
+                };
+                DataRow selected=null;
+                Action open=()=>{
+                    if(result.SelectedRows.Count!=1)return;
+                    selected=((DataRowView)result.SelectedRows[0].DataBoundItem).Row;
+                    dialog.DialogResult=DialogResult.OK;
+                };
+                toolbar.Controls.Add(query);toolbar.Controls.Add(project);
+                dialog.AcceptButton=Button(toolbar,"검색",search);
+                Button(toolbar,"불렛 열기",open);
+                project.SelectedIndexChanged+=(sender,args)=>Guard(search);
+                result.CellDoubleClick+=(sender,args)=>{if(args.RowIndex>=0)Guard(open);};
+                result.KeyDown+=(sender,args)=>{if(args.KeyCode==Keys.Enter){args.SuppressKeyPress=true;Guard(open);}};
+                dialog.Controls.Add(result);dialog.Controls.Add(toolbar);dialog.Controls.Add(hint);dialog.ActiveControl=query;
+                if(dialog.ShowDialog(this)!=DialogResult.OK||selected==null)return;
+                binding=true;
+                try{day.Value=DateTime.ParseExact(selected["날짜"].ToString(),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);}
+                finally{binding=false;}
+                LoadGroups(selected["group_id"].ToString(),selected["bullet_id"].ToString());
+            }
+        }
+
+        void AddTitle(string group){
+            var title=new TextBox{AccessibleName="회의/메모 제목",Dock=DockStyle.Fill,
+                Text=pendingTitles.ContainsKey(group)?pendingTitles[group]:book.db.Run("SELECT title FROM diary_group WHERE id="+Store.Q(group)).Rows[0][0].ToString()};
+            var bar=new TableLayoutPanel{ColumnCount=2,Height=38};
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,125));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            bar.Controls.Add(new Label{Text="회의/메모 제목",AutoSize=true,Padding=new Padding(3,5,0,0)},0,0);
+            bar.Controls.Add(title,1,0);Append(bar);
+            title.TextChanged+=(sender,args)=>{pendingTitles[group]=title.Text;Flush();};
+            title.Validated+=(sender,args)=>{
+                if(GroupId()!=group||!Flush())return;
+                string label=book.db.Run("SELECT g.id||' · '||COALESCE(p.archived_name,p.name)||' / '||("+DiaryGroupLabel+") FROM diary_group g JOIN project p ON p.id=g.project_id WHERE g.id="+Store.Q(group)).Rows[0][0].ToString();
+                if(label==groups.SelectedItem.ToString())return;
+                binding=true;
+                try{int index=groups.SelectedIndex;groups.Items[index]=label;groups.SelectedIndex=index;}
+                finally{binding=false;}
+            };
         }
 
         void Append(Control control){
@@ -237,6 +357,7 @@ partial class Book {
                 var group=GroupId();
                 if(group==null)Append(new Label{Text="이 날짜의 회의 메모가 없습니다. + 회의/메모 추가로 시작하세요.",AutoSize=true,Padding=new Padding(8)});
                 else{
+                    AddTitle(group);
                     var bullets=book.DiaryBullets(group,true).Rows.Cast<DataRow>().ToArray();
                     foreach(var row in bullets.Where(row=>row["deleted"].ToString()=="0"))AddRow(group,row,selected);
                     if(!bullets.Any(row=>row["deleted"].ToString()=="0")){
