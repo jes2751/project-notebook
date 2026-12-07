@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'codex/v1.10.0-diary-search']
 permissions:
   contents: read
 jobs:
