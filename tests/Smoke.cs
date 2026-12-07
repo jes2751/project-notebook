@@ -9,13 +9,39 @@ using System.Windows.Forms;
 
 class Smoke {
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    delegate bool WindowCallback(IntPtr handle,IntPtr state);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,WindowCallback callback,IntPtr state);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window,WindowCallback callback,IntPtr state);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr window,System.Text.StringBuilder text,int size);
+    static bool LogWindowText(IntPtr window,IntPtr state){
+        if(!IsWindowVisible(window))return true;
+        var text=new System.Text.StringBuilder(512);
+        GetWindowText(window,text,text.Capacity);
+        if(text.Length>0)Console.Error.WriteLine("Visible control: "+text);
+        return true;
+    }
+    static void ReportStalledSmoke(){
+        Console.Error.WriteLine("Windows smoke did not finish within 75 seconds.");
+        EnumThreadWindows(GetCurrentThreadId(),(window,state)=>{
+            LogWindowText(window,state);
+            EnumChildWindows(window,LogWindowText,state);
+            return true;
+        },IntPtr.Zero);
+        Environment.Exit(1);
+    }
     [STAThread] static int Main(){
         string folder=Path.Combine(Path.GetTempPath(),"project-notebook-smoke-"+Guid.NewGuid().ToString("N"));
         int failures=0;
+        using(var watchdog=new Timer{Interval=75000}){
         try{
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            watchdog.Tick+=(sender,args)=>ReportStalledSmoke();
+            watchdog.Start();
             Directory.CreateDirectory(folder);
             CreateLegacyDatabase(folder);
             VerifyFailedDiaryBackup(folder);
@@ -42,6 +68,7 @@ class Smoke {
         }catch(Exception error){Console.Error.WriteLine(error);failures++;}
         finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
         return failures;
+        }
     }
     static void VerifyFailedDiaryBackup(string folder){
         string copy=Path.Combine(folder,"migration-failure");
