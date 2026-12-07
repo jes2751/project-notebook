@@ -29,7 +29,7 @@ partial class Book {
             if(kind=="업무")add("참여 구분",participation);
             var first=date(values[3]);var last=date(values[4]);last.Name="taskDue";
             Action applyDue=()=>{
-                bool optional=kind=="업무"&&participation.Text=="참고";
+                bool optional=kind=="업무"&&(participation.Text=="참고"||(current!=null&&WorkDiary(current)!=null));
                 last.ShowCheckBox=optional;
                 last.Checked=!optional||(editing&&values[4]!="");
             };
@@ -38,6 +38,14 @@ partial class Book {
             add("시작일",first);add("마감일",last);
             first.ValueChanged+=(s,e)=>{if((!last.ShowCheckBox||last.Checked)&&last.Value.Date<first.Value.Date)last.Value=first.Value.Date;};
             var status=combo(states,values[5]);add("상태",status);
+            if(current!=null&&WorkDiary(current)!=null){
+                var source=new FlowLayoutPanel{AutoSize=true};
+                Button(source,"출처 일지 열기",()=>OpenWorkDiary(current));
+                add("출처",source);
+                var context=new TextBox{Text=WorkDiaryContext(current),ReadOnly=true,Multiline=true,Height=64,ScrollBars=ScrollBars.Vertical};
+                add("경위 메모",context);
+                form.Activated+=(sender,args)=>context.Text=WorkDiaryContext(current);
+            }
             var reviewNeeded=new CheckBox{Text="검토 또는 확인이 필요함",Checked=values[9]=="1",AutoSize=true};
             var predecessor=new ComboBox{Name="taskPredecessor",DropDownStyle=ComboBoxStyle.DropDownList};
             Func<string> predecessorId=()=>{
