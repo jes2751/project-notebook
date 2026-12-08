@@ -51,7 +51,7 @@ partial class Book {
         if(ver==null)return;db.Run("insert or ignore into ref_link values("+ver+","+item+")");ItemDetail();
     }
     void LibraryDetails(){
-        var r=RefRow();var refs=Options("select p.name||' · '||i.kind||' · '||i.title from ref_link l join item i on i.id=l.i join project p on p.id=i.p where l.v="+r["id"]+" and p.archived=0 and i.archived=0 order by p.name,i.title");
+        var r=RefRow();var refs=Options("select "+ProjectLabel+"||' · '||i.kind||' · '||i.title from ref_link l join item i on i.id=l.i join project p on p.id=i.p where l.v="+r["id"]+" and p.archived=0 and i.archived=0 order by p.name,i.title");
         MessageBox.Show(r["title"]+" · V"+Convert.ToInt32(r["n"]).ToString("000")+" · "+r["rev"]+"\n"+r["path"]+"\n\n사용처\n"+(refs.Length==0?"아직 연결된 기록이 없습니다.":String.Join("\n",refs)),"설계 자료 개정본");
     }
     void LibraryFile(){string path=Path.GetFullPath(Path.Combine(root,RefRow()["path"].ToString()));if(!path.StartsWith(Path.Combine(root,"자료실")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||!File.Exists(path))throw new IOException("자료 파일을 찾을 수 없습니다.");Folder(Path.GetDirectoryName(path));}

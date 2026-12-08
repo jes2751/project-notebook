@@ -10,7 +10,7 @@ using System.Windows.Forms;
 partial class Book {
     static string DiaryDay(DateTime date){return date.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);}
 
-    const int NotebookSchema = 11000;
+    const int NotebookSchema = 11100;
 
     void InitializeNotebook(bool existing){
         int schema=Convert.ToInt32(db.Run("PRAGMA user_version").Rows[0][0]);
@@ -19,7 +19,7 @@ partial class Book {
 
         string backup=existing?BackupBeforeUpgrade():null;
         // Read the retired column only while importing databases made before file reservations were removed.
-        var reservations=HasColumn("ver","ready")?db.Run(
+        var reservations=schema<11000&&HasColumn("ver","ready")?db.Run(
             "SELECT v.id,p.name AS project,d.name AS document,v.n,v.path FROM ver v "
             +"JOIN doc d ON d.id=v.d JOIN project p ON p.id=d.p WHERE COALESCE(v.ready,0)=0 ORDER BY p.name,d.name,v.n")
             :new DataTable();
@@ -37,6 +37,8 @@ partial class Book {
                 +"CREATE TABLE IF NOT EXISTS diary_bullet(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES diary_group(id),position INTEGER NOT NULL,depth INTEGER NOT NULL DEFAULT 0,body TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,work_id INTEGER UNIQUE REFERENCES item(id));"
                 +"CREATE INDEX IF NOT EXISTS diary_bullet_order ON diary_bullet(group_id,position);");
             EnsureColumn("diary_group","title","TEXT NOT NULL DEFAULT ''");
+            EnsureColumn("project","project_code","TEXT NOT NULL DEFAULT ''");
+            EnsureColumn("project","project_year","INTEGER");
             db.Run("PRAGMA user_version="+NotebookSchema);
         });
     }
@@ -88,10 +90,16 @@ partial class Book {
 
     DataTable SearchDiaryBullets(string query,string project){
         query=query.Trim();
-        return db.Run("SELECT b.id AS bullet_id,g.id AS group_id,g.day AS 날짜,COALESCE(p.archived_name,p.name) AS 프로젝트,"
+        return db.Run("SELECT b.id AS bullet_id,g.id AS group_id,g.day AS 날짜,"+ProjectLabel+" AS 프로젝트,"
             +DiaryGroupLabel+" AS 묶음,b.body AS 불렛 FROM diary_bullet b JOIN diary_group g ON g.id=b.group_id "
-            +"JOIN project p ON p.id=g.project_id WHERE b.deleted=0 AND "+(query.Length==0?"0":"instr(lower(b.body),lower("+Store.Q(query)+"))>0")
+            +"JOIN project p ON p.id=g.project_id WHERE b.deleted=0 AND "+(query.Length==0?"0":"(instr(lower(b.body),lower("+Store.Q(query)+"))>0 OR "+ProjectLabelMatch(query)+")")
             +(project=="0"?"":" AND g.project_id="+Store.Q(project))+" ORDER BY g.day DESC,g.id DESC,b.position,b.id");
+    }
+
+    string[] DiaryGroupChoices(DateTime day,string projectQuery){
+        return Options("SELECT g.id||' · '||"+ProjectLabel+"||' / '||("+DiaryGroupLabel+") "
+            +"FROM diary_group g JOIN project p ON p.id=g.project_id WHERE g.day="+Store.Q(DiaryDay(day))
+            +(projectQuery.Trim()==""?"":" AND "+ProjectLabelMatch(projectQuery))+" ORDER BY g.id");
     }
 
     DataTable DiaryBullets(string group,bool includeDeleted=false){
@@ -216,6 +224,7 @@ partial class Book {
         readonly Book book;
         readonly DateTimePicker day=new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd",Width=128};
         readonly ComboBox groups=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=300};
+        readonly TextBox projectQuery=new TextBox{Width=155,AccessibleName="일지 프로젝트 찾기"};
         readonly TableLayoutPanel rows=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,ColumnCount=1};
         readonly Panel body=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(12)};
         readonly Label status=new Label{Dock=DockStyle.Bottom,Padding=new Padding(12,6,12,6),
@@ -233,6 +242,10 @@ partial class Book {
                 Padding=new Padding(10,7,0,4)};
             Button(top,"‹ 전날",()=>day.Value=day.Value.AddDays(-1));top.Controls.Add(day);Button(top,"다음 날 ›",()=>day.Value=day.Value.AddDays(1));
             Button(top,"+ 회의/메모 추가",AddGroup);top.Controls.Add(groups);Button(top,"불렛 검색",FindBullets);
+            top.Controls.Add(new Label{Text="프로젝트 찾기",AutoSize=true,Margin=new Padding(8,9,2,0)});
+            projectQuery.Margin=new Padding(3,6,3,3);
+            top.Controls.Add(projectQuery);
+            projectQuery.TextChanged+=(sender,args)=>{if(!binding)Guard(()=>LoadGroups(GroupId(),null));};
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             body.Controls.Add(rows);
             Controls.Add(body);Controls.Add(top);Controls.Add(status);
@@ -270,12 +283,18 @@ partial class Book {
         }
 
         void AddGroup(){
-            var choices=book.Options("SELECT id||' · '||name FROM project WHERE archived=0 ORDER BY name");
-            if(choices.Length==0){MessageBox.Show(this,"프로젝트를 먼저 추가하세요.");return;}
+            var choices=book.ProjectChoices();
+            if(choices.Rows.Count==0){MessageBox.Show(this,"프로젝트를 먼저 추가하세요.");return;}
             var last=book.db.Run("SELECT project_id FROM diary_group ORDER BY id DESC LIMIT 1");
             string preferred=last.Rows.Count==0?book.Project:last.Rows[0][0].ToString();
-            var selection=Ask("회의/메모 추가",new[]{"프로젝트","제목 (선택)"},new[]{choices.FirstOrDefault(x=>x.StartsWith(preferred+" · "))??choices[0],""},new Dictionary<string,string[]>{{"프로젝트",choices}});
-            if(selection!=null)LoadGroups(book.NewDiaryGroup(day.Value,selection["프로젝트"].Split(' ')[0],selection["제목 (선택)"]),null);
+            var selection=Ask("회의/메모 추가",new[]{"프로젝트","제목 (선택)"},new[]{preferred,""},projectChoices:choices);
+            if(selection!=null){
+                string group=book.NewDiaryGroup(day.Value,selection["프로젝트"],selection["제목 (선택)"]);
+                binding=true;
+                try{projectQuery.Clear();}
+                finally{binding=false;}
+                LoadGroups(group,null);
+            }
         }
 
         string GroupId(){return groups.SelectedItem==null?null:groups.SelectedItem.ToString().Split(' ')[0];}
@@ -284,7 +303,7 @@ partial class Book {
             binding=true;
             try{
                 groups.Items.Clear();
-                groups.Items.AddRange(book.Options("SELECT g.id||' · '||COALESCE(p.archived_name,p.name)||' / '||("+DiaryGroupLabel+") FROM diary_group g JOIN project p ON p.id=g.project_id WHERE g.day="+Store.Q(DiaryDay(day.Value))+" ORDER BY g.id"));
+                groups.Items.AddRange(book.DiaryGroupChoices(day.Value,projectQuery.Text));
                 if(groups.Items.Count>0){
                     groups.SelectedItem=groups.Items.Cast<string>().FirstOrDefault(x=>x.StartsWith(selected+" · "));
                     if(groups.SelectedIndex<0)groups.SelectedIndex=0;
@@ -299,25 +318,24 @@ partial class Book {
                 var toolbar=new FlowLayoutPanel{Dock=DockStyle.Top,Height=48,Padding=new Padding(9,7,0,0)};
                 var query=new TextBox{Width=260,AccessibleName="검색어"};
                 var project=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=215,AccessibleName="검색 프로젝트"};
-                project.Items.Add("0 · 전체 프로젝트");
-                project.Items.AddRange(book.Options("SELECT id||' · '||COALESCE(archived_name,name) FROM project ORDER BY archived,name"));
-                project.SelectedIndex=0;
+                project.DisplayMember="name";project.ValueMember="id";
+                project.DataSource=book.ProjectChoices(all:true,includeArchived:true);
                 var result=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,RowHeadersVisible=false,MultiSelect=false,
                     BackgroundColor=Color.White,SelectionMode=DataGridViewSelectionMode.FullRowSelect,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,
                     ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
                     ColumnHeadersHeight=TextRenderer.MeasureText("불렛",Font).Height+14,
                     AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.None,AccessibleName="불렛 검색 결과"};
                 result.RowTemplate.Height=TextRenderer.MeasureText("불렛",Font).Height+10;
-                var hint=new Label{Dock=DockStyle.Bottom,Height=32,Padding=new Padding(10,5,0,0),Text="검색어를 입력하세요."};
+                var hint=new Label{Dock=DockStyle.Bottom,Height=32,Padding=new Padding(10,5,0,0),Text="불렛 내용, 프로젝트명, 코드 또는 연도를 입력하세요."};
                 Action search=()=>{
-                    var matches=book.SearchDiaryBullets(query.Text,project.SelectedItem.ToString().Split(' ')[0]);
+                    var matches=book.SearchDiaryBullets(query.Text,Convert.ToString(project.SelectedValue));
                     result.DataSource=matches;
                     if(matches.Rows.Count>0){
                         result.Columns["bullet_id"].Visible=false;result.Columns["group_id"].Visible=false;
                         result.Columns["날짜"].FillWeight=15;result.Columns["프로젝트"].FillWeight=22;result.Columns["묶음"].FillWeight=25;result.Columns["불렛"].FillWeight=48;
                         result.ClearSelection();
                     }
-                    hint.Text=query.Text.Trim()==""?"검색어를 입력하세요.":matches.Rows.Count==0?"일치하는 불렛이 없습니다.":matches.Rows.Count+"건 · 결과를 선택해 원본 불렛을 엽니다.";
+                    hint.Text=query.Text.Trim()==""?"불렛 내용, 프로젝트명, 코드 또는 연도를 입력하세요.":matches.Rows.Count==0?"일치하는 불렛이 없습니다.":matches.Rows.Count+"건 · 결과를 선택해 원본 불렛을 엽니다.";
                 };
                 DataRow selected=null;
                 Action open=()=>{
@@ -328,13 +346,16 @@ partial class Book {
                 toolbar.Controls.Add(query);toolbar.Controls.Add(project);
                 dialog.AcceptButton=Button(toolbar,"검색",search);
                 Button(toolbar,"불렛 열기",open);
-                project.SelectedIndexChanged+=(sender,args)=>Guard(search);
+                project.SelectedIndexChanged+=(sender,args)=>{if(project.SelectedValue!=null)Guard(search);};
                 result.CellDoubleClick+=(sender,args)=>{if(args.RowIndex>=0)Guard(open);};
                 result.KeyDown+=(sender,args)=>{if(args.KeyCode==Keys.Enter){args.SuppressKeyPress=true;Guard(open);}};
                 dialog.Controls.Add(result);dialog.Controls.Add(toolbar);dialog.Controls.Add(hint);dialog.ActiveControl=query;
                 if(dialog.ShowDialog(this)!=DialogResult.OK||selected==null)return;
                 binding=true;
-                try{day.Value=DateTime.ParseExact(selected["날짜"].ToString(),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);}
+                try{
+                    projectQuery.Clear();
+                    day.Value=DateTime.ParseExact(selected["날짜"].ToString(),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
+                }
                 finally{binding=false;}
                 LoadGroups(selected["group_id"].ToString(),selected["bullet_id"].ToString());
             }
@@ -351,7 +372,7 @@ partial class Book {
             title.TextChanged+=(sender,args)=>{pendingTitles[group]=title.Text;Flush();};
             title.Validated+=(sender,args)=>{
                 if(GroupId()!=group||!Flush())return;
-                string label=book.db.Run("SELECT g.id||' · '||COALESCE(p.archived_name,p.name)||' / '||("+DiaryGroupLabel+") FROM diary_group g JOIN project p ON p.id=g.project_id WHERE g.id="+Store.Q(group)).Rows[0][0].ToString();
+                string label=book.db.Run("SELECT g.id||' · '||"+ProjectLabel+"||' / '||("+DiaryGroupLabel+") FROM diary_group g JOIN project p ON p.id=g.project_id WHERE g.id="+Store.Q(group)).Rows[0][0].ToString();
                 if(label==groups.SelectedItem.ToString())return;
                 binding=true;
                 try{int index=groups.SelectedIndex;groups.Items[index]=label;groups.SelectedIndex=index;}
@@ -371,7 +392,7 @@ partial class Book {
                 foreach(Control control in rows.Controls.Cast<Control>().ToArray())control.Dispose();
                 rows.RowStyles.Clear();rows.RowCount=0;
                 var group=GroupId();
-                if(group==null)Append(new Label{Text="이 날짜의 회의 메모가 없습니다. + 회의/메모 추가로 시작하세요.",AutoSize=true,Padding=new Padding(8)});
+                if(group==null)Append(new Label{Text=projectQuery.Text.Trim()==""?"이 날짜의 회의 메모가 없습니다. + 회의/메모 추가로 시작하세요.":"일치하는 회의/메모가 없습니다.",AutoSize=true,Padding=new Padding(8)});
                 else{
                     AddTitle(group);
                     var bullets=book.DiaryBullets(group,true).Rows.Cast<DataRow>().ToArray();
@@ -383,7 +404,7 @@ partial class Book {
                     var deleted=bullets.FirstOrDefault(row=>row["id"].ToString()==selected&&row["deleted"].ToString()=="1");
                     if(deleted!=null)Append(new Label{Text="삭제된 원본 불렛 · "+deleted["body"],AutoSize=true,MaximumSize=new Size(720,0),Padding=new Padding(8)});
                 }
-                var legacy=book.db.Run("SELECT i.title,i.note,COALESCE(p.archived_name,p.name) AS project FROM item i JOIN project p ON p.id=i.p WHERE i.kind='업무일지' AND i.archived=0 AND i.start="+Store.Q(DiaryDay(day.Value))+" ORDER BY i.id");
+                var legacy=book.db.Run("SELECT i.title,i.note,"+ProjectLabel+" AS project FROM item i JOIN project p ON p.id=i.p WHERE i.kind='업무일지' AND i.archived=0 AND i.start="+Store.Q(DiaryDay(day.Value))+(projectQuery.Text.Trim()==""?"":" AND "+ProjectLabelMatch(projectQuery.Text))+" ORDER BY i.id");
                 foreach(DataRow row in legacy.Rows){
                     Append(new TextBox{Text=row["project"]+" · "+row["title"]+Environment.NewLine+row["note"],Multiline=true,ReadOnly=true,Height=72,ScrollBars=ScrollBars.Vertical});
                 }

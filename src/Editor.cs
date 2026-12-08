@@ -19,8 +19,8 @@ partial class Book {
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             body.Controls.Add(rows);
             Action<string,Control> add=(name,c)=>{int i=rows.RowCount++;rows.RowStyles.Add(new RowStyle(SizeType.AutoSize));rows.Controls.Add(new Label{Text=name,AutoSize=true,Padding=new Padding(0,6,0,0)},0,i);c.Dock=DockStyle.Top;c.Margin=new Padding(3,3,3,7);rows.Controls.Add(c,1,i);};
-            var pick=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Enabled=!editing,DisplayMember="name",ValueMember="id"};
-            pick.DataSource=db.Run("select cast(id as text) id,name from project where archived=0 order by name");add("프로젝트",pick);
+            var pick=new ComboBox{Name="taskProject",DropDownStyle=ComboBoxStyle.DropDownList,Enabled=!editing,DisplayMember="name",ValueMember="id"};
+            pick.DataSource=editing?ProjectChoices(current:pid):ProjectChoices(year:ProjectYear);add("프로젝트",pick);
             var title=new TextBox{Name="taskTitle",Text=values[0]};add("제목 *",title);
             var note=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Height=95,Text=values[8]};add(kind=="업무일지"?"수행 내용":"내용 · 다음 조치",note);
             Func<string,DateTimePicker> date=v=>new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="yyyy-MM-dd",Value=String.IsNullOrEmpty(v)?DateTime.Today:DateTime.Parse(v)};

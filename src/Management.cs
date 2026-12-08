@@ -42,7 +42,7 @@ partial class Book {
         if(section=="기록")AddViewChoice(new[]{"업무일지","이슈"},recordView,v=>recordView=v);
         if(section=="자료")AddViewChoice(new[]{"파일·버전","설계 자료실"},fileView,v=>fileView=v);
         More("프로젝트 추가",NewProject);
-        More("프로젝트 이름 변경",()=>ManageProject(false),HasProject);
+        More("프로젝트 수정",()=>ManageProject(false),HasProject);
         More("프로젝트 삭제",()=>ManageProject(true),HasProject);
         More("삭제한 프로젝트 복원",RestoreProject);
         More("백업 용량",ShowBackupSpace);
@@ -135,9 +135,7 @@ partial class Book {
             if(!ConfirmRemoval("프로젝트 ‘"+name+"’를 목록에서 삭제할까요? 업무·산출물·파일 기록은 함께 숨겨집니다. 연결 기록과 보관 파일은 DB와 저장 폴더에 보존됩니다."))return;
             db.Run("UPDATE project SET archived=1,archived_name=name,name=char(31)||lower(hex(randomblob(16))) WHERE id="+key);
         }else{
-            var entry=Ask("프로젝트 이름 변경",new[]{"프로젝트명"},new[]{name});
-            if(entry==null)return;
-            db.Run("UPDATE project SET name="+Store.Q(AvailableName("project","name","1=1",entry["프로젝트명"],key,false))+" WHERE id="+key);
+            EditProject(p);return;
         }
         LoadProjects();RefreshView();
     }
@@ -191,13 +189,23 @@ partial class Book {
     }
 
     void RestoreProject(){
-        string selected=Pick("복원할 프로젝트",Options("SELECT id||' · '||archived_name FROM project WHERE archived=1 ORDER BY archived_name,id"));
-        if(selected==null)return;
-        string id=Store.Q(selected);
-        string original=db.Run("SELECT archived_name FROM project WHERE id="+id).Rows[0][0].ToString();
-        string name=AvailableName("project","name","archived=0",original,id,true);
-        db.Run("UPDATE project SET archived=0,archived_name=NULL,name="+Store.Q(name)+" WHERE id="+id);
-        LoadProjects();projects.SelectedValue=selected;RefreshView();
+        var choices=db.Run("SELECT CAST(p.id AS TEXT) AS id,"+ProjectLabel+" AS name FROM project p WHERE p.archived=1"+ProjectOrder);
+        if(choices.Rows.Count==0){MessageBox.Show(this,"복원할 프로젝트가 없습니다.");return;}
+        var answer=Ask("복원할 프로젝트",new[]{"프로젝트"},new[]{""},projectChoices:choices);
+        if(answer==null)return;
+        string selected=answer["프로젝트"],id=Store.Q(selected),name="";
+        db.Transaction(()=>{
+            var row=db.Run("SELECT archived_name,project_code,project_year FROM project WHERE id="+id).Rows[0];
+            var existing=OtherProjects(selected);
+            CheckProjectCode(existing,row["project_code"].ToString(),row["project_year"].ToString());
+            string original=row["archived_name"].ToString();
+            name=original;
+            int suffix=1;
+            while(existing.Any(p=>String.Equals(p["name"].ToString().Trim(),name,StringComparison.OrdinalIgnoreCase)))
+                name=original+" (복원 "+(suffix++)+")";
+            db.Run("UPDATE project SET archived=0,archived_name=NULL,name="+Store.Q(name)+" WHERE id="+id);
+        });
+        SelectSavedProject(selected);
         MessageBox.Show(this,"프로젝트를 복원했습니다.\n"+name,"복원");
     }
 
@@ -206,7 +214,7 @@ partial class Book {
         string joins=" FROM "+versions+" v JOIN "+docs+" d ON d.id=v.d"+(library?"":" JOIN project p ON p.id=d.p");
         string scope=library?"1=1":Filter("p.id");
         string label="COALESCE(d.archived_name,d."+nameColumn+")";
-        string selected=Pick("복원할 파일 버전",Options("SELECT v.id||' · '||"+(library?"":"p.name||' / '||")+label+"||' · '||printf('V%03d',v.n)"+joins+" WHERE v.archived=1 AND "+scope+" ORDER BY v.id DESC"));
+        string selected=Pick("복원할 파일 버전",Options("SELECT v.id||' · '||"+(library?"":ProjectLabel+"||' / '||")+label+"||' · '||printf('V%03d',v.n)"+joins+" WHERE v.archived=1 AND "+scope+" ORDER BY v.id DESC"));
         if(selected==null)return;
         string id=Store.Q(selected);
         var row=db.Run("SELECT d.id, d.archived_name,"+label+(library?"":",d.p")+joins+" WHERE v.id="+id).Rows[0];
@@ -230,7 +238,7 @@ partial class Book {
 
     void RefreshReferenceNotes(){
         if(Tab!="종합")return;
-        referenceGrid.DataSource=db.Run("SELECT i.id ID,p.name 프로젝트,i.title 제목,i.participation 참여구분,i.due 마감일,i.status 상태 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무' AND i.participation='참고' AND i.status<>'완료' ORDER BY i.id DESC");
+        referenceGrid.DataSource=db.Run("SELECT i.id ID,"+ProjectLabel+" 프로젝트,i.title 제목,i.participation 참여구분,i.due 마감일,i.status 상태 FROM item i JOIN project p ON p.id=i.p WHERE "+Filter("p.id")+" AND i.archived=0 AND i.kind='업무' AND i.participation='참고' AND i.status<>'완료' ORDER BY i.id DESC");
         if(referenceGrid.Columns.Contains("ID"))referenceGrid.Columns["ID"].Visible=false;
 
     }
@@ -242,7 +250,7 @@ partial class Book {
 
     void RefreshDeliverableSummary(){
         string today=Store.Q(Today);
-        summaryDeliverables.DataSource=db.Run("SELECT p.name 프로젝트,\'산출물\' 유형,d.title 산출물,d.stage 단계,d.target 목표제출일,CASE WHEN d.target<"+today+" THEN '지연' WHEN d.target="+today+" THEN '오늘 마감' ELSE '마감 예정' END 마감 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 AND d.status<>'제출 완료' AND "+DueWithinWindow("d.target")+" ORDER BY d.target,d.id");
+        summaryDeliverables.DataSource=db.Run("SELECT "+ProjectLabel+" 프로젝트,\'산출물\' 유형,d.title 산출물,d.stage 단계,d.target 목표제출일,CASE WHEN d.target<"+today+" THEN '지연' WHEN d.target="+today+" THEN '오늘 마감' ELSE '마감 예정' END 마감 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 AND d.status<>'제출 완료' AND "+DueWithinWindow("d.target")+" ORDER BY d.target,d.id");
         summaryDeliverables.Visible=summaryDeliverables.Rows.Count>0;
     }
 
@@ -250,7 +258,7 @@ partial class Book {
         Cmd("산출물 추가",()=>EditDeliverable(false),HasProject);
         More("산출물 수정",()=>EditDeliverable(true),HasRow);
         More("산출물 삭제",RemoveDeliverable,HasRow);More("삭제한 산출물 복원",()=>RestoreRecord(true));
-        grid.DataSource=db.Run("SELECT d.id ID,p.name 프로젝트,d.title 산출물,d.stage 단계,d.scope 조립체,d.target 목표제출일,d.status 상태,CASE WHEN d.target<"+Store.Q(Today)+" AND d.status<>'제출 완료' THEN '지연' ELSE '' END 지연 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 ORDER BY d.target,d.id");
+        grid.DataSource=db.Run("SELECT d.id ID,"+ProjectLabel+" 프로젝트,d.title 산출물,d.stage 단계,d.scope 조립체,d.target 목표제출일,d.status 상태,CASE WHEN d.target<"+Store.Q(Today)+" AND d.status<>'제출 완료' THEN '지연' ELSE '' END 지연 FROM deliverable d JOIN project p ON p.id=d.p WHERE "+Filter("p.id")+" AND d.archived=0 ORDER BY d.target,d.id");
         if(grid.Columns.Contains("ID"))grid.Columns["ID"].Visible=false;UpdateEmptyHint();
     }
 
@@ -290,7 +298,7 @@ partial class Book {
         string table=deliverable?"deliverable":"item";
         string kinds=deliverable||Tab=="종합"?"":" AND r.kind="+Store.Q(Tab);
         string label=deliverable?"":"r.kind||' / '||";
-        return Options("SELECT r.id||' · '||p.name||' / '||"+label+"r.title FROM "+table+" r JOIN project p ON p.id=r.p WHERE r.archived=1 AND "+Filter("p.id")+kinds+" ORDER BY r.id DESC");
+        return Options("SELECT r.id||' · '||"+ProjectLabel+"||' / '||"+label+"r.title FROM "+table+" r JOIN project p ON p.id=r.p WHERE r.archived=1 AND "+Filter("p.id")+kinds+" ORDER BY r.id DESC");
     }
 
     void RestoreRecord(bool deliverable){
