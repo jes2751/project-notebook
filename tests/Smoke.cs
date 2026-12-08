@@ -20,6 +20,7 @@ class Smoke {
             CreateLegacyDatabase(folder);
             VerifyFailedDiaryBackup(folder);
             VerifyTrialUpgrade(folder);
+            VerifyVersionUpgrade(folder);
             using(var book=new Book(folder)){
                 book.Shown+=(s,e)=>book.BeginInvoke(new Action(()=>{
                     try{
@@ -27,6 +28,7 @@ class Smoke {
                         book.SmokeTaskEditor();
                         book.VerifyParticipation();
                         book.VerifyZipRegistrationView();
+                        book.VerifyDocumentVersions();
                         book.CaptureViews();
                         book.VerifyDiaryWorkflow(folder);
                         book.VerifyDiarySearch();
@@ -53,6 +55,27 @@ class Smoke {
         catch(IOException){failed=true;}
         if(!failed||!before.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Backup failure did not leave the existing database untouched.");
         Console.WriteLine("Failed pre-upgrade backup leaves database unchanged.");
+    }
+
+    static void VerifyVersionUpgrade(string folder){
+        string copy=Path.Combine(folder,"v110-version-upgrade");
+        CreateLegacyDatabase(copy);
+        string path=Path.Combine(copy,"data","workbook.db");
+        using(var old=new Store(path,false))old.Run("UPDATE ver SET ready=0 WHERE id=1; PRAGMA user_version=11000");
+        var bytes=File.ReadAllBytes(path);
+        string backups=Path.Combine(copy,"backups");
+        File.WriteAllText(backups,"not a folder");
+        bool failed=false;
+        try{using(var book=new Book(copy)){book.DisposeSmokeStore();}}catch(IOException){failed=true;}
+        if(!failed||!bytes.SequenceEqual(File.ReadAllBytes(path)))throw new Exception("Version upgrade modified the DB despite a failed backup.");
+        File.Delete(backups);
+        using(var book=new Book(copy)){book.VerifyMigratedFileVersions();}
+        using(var saved=new Store(Directory.GetFiles(backups,"before-*.db").Single(),false)){
+            if(saved.Run("PRAGMA user_version").Rows[0][0].ToString()!="11000"
+                ||saved.Run("PRAGMA table_info(ver)").Rows.Cast<DataRow>().Any(row=>row["name"].ToString()=="submitted_at"))
+                throw new Exception("The schema backup contains upgraded version columns.");
+        }
+        Console.WriteLine("v1.10.0 files, links and version labels survive the migration; failed backup leaves the DB unchanged.");
     }
 
     static void VerifyTrialUpgrade(string folder){
@@ -129,6 +152,76 @@ class Smoke {
 }
 
 partial class Book {
+    internal void VerifyMigratedFileVersions(){
+        var row=db.Run("SELECT "+VersionNumberSql+",v.path,v.submitted_at FROM ver v WHERE id=1").Rows[0];
+        if(row[0].ToString()!="V001"||row[2].ToString()!=""||File.ReadAllText(Abs(row[1].ToString()))!="v1.4.0 attachment"
+            ||db.Run("SELECT 1 FROM link WHERE v=1 AND i=1").Rows.Count!=1)
+            throw new Exception("Migration changed a legacy version or its stored file.");
+        db.Dispose();
+    }
+
+    internal void VerifyDocumentVersions(){
+        const string name="인터페이스 도면";
+        string file=Path.Combine(root,"interface.txt");
+        File.WriteAllText(file,"Sample interface drawing");
+        for(int n=1;n<=3;n++)SaveProjectFile("1",name,"도면","","",file,null);
+        string document=db.Run("SELECT id FROM doc WHERE name="+Store.Q(name)).Rows[0][0].ToString();
+        if(NextFileVersion("1",document,false).ToString()!="V004"||NextFileVersion("1",document,true).ToString()!="V003-1")
+            throw new Exception("Wrong version proposed for the existing document.");
+        string output=Environment.GetEnvironmentVariable("NOTEBOOK_SCREENSHOTS");
+        Exception failure=null;
+        bool opened=false;
+        using(var timer=new Timer{Interval=100}){
+            timer.Tick+=(sender,args)=>{
+                var form=Application.OpenForms.Cast<Form>().FirstOrDefault(window=>window.Text=="버전 등록 예시");
+                if(form==null)return;
+                timer.Stop();opened=true;
+                try{
+                    var choices=Descendants(form).OfType<ComboBox>().Single(combo=>combo.Items.Contains(name));
+                    var small=Descendants(form).OfType<CheckBox>().Single(box=>box.Text=="작은 수정");
+                    var proposal=Descendants(form).OfType<Label>().Single(label=>label.Name=="proposedVersion");
+                    if(small.Enabled||proposal.Text!="V001")throw new Exception("A new document should start at V001 without small revisions.");
+                    choices.SelectedItem=name;
+                    if(!small.Enabled||proposal.Text!="V004")throw new Exception("The UI must propose V004 before confirmation.");
+                    small.Checked=true;
+                    if(proposal.Text!="V003-1")throw new Exception("The UI must propose V003-1 for a small change.");
+                    if(!String.IsNullOrEmpty(output))CaptureDiary(form,output,"document-version-proposal.png");
+                    Descendants(form).OfType<Button>().Single(button=>button.Text=="확인").PerformClick();
+                }catch(Exception error){failure=error;form.Close();}
+            };
+            timer.Start();
+            AddProjectFile(file,"1",null,"버전 등록 예시");
+        }
+        if(failure!=null)throw failure;
+        if(!opened||NextFileVersion("1",document,true).ToString()!="V003-2")
+            throw new Exception("The confirmed minor revision was not saved.");
+        SaveProjectFile("1",name,"도면","","치수 보완",file,null,true,"V003-2");
+        string minor=db.Run("SELECT id FROM ver v WHERE d="+Store.Q(document)+" AND "+VersionNumberSql+"='V003-2'").Rows[0][0].ToString();
+        SubmitFileVersion(minor);
+        SubmitFileVersion(minor);
+        SaveProjectFile("1",name,"도면","B","정기 개정",file,null,false,"V004");
+        projects.SelectedValue="1";fileView="파일·버전";tabs.SelectTab(4);RefreshView();
+        var versions=grid.Rows.Cast<DataGridViewRow>().Where(row=>Convert.ToString(row.Cells["문서"].Value)==name).ToArray();
+        if(!versions.Select(row=>row.Cells["버전"].Value.ToString()).SequenceEqual(new[]{"V004","V003-2","V003-1","V003","V002","V001"})
+            ||versions[0].Cells["최신"].Value.ToString()!="최신"||versions.Skip(1).Any(row=>row.Cells["최신"].Value.ToString()!="")
+            ||versions[1].Cells["상태"].Value.ToString()!="제출"||versions[2].Cells[SubmissionButton].Value.ToString()!="제출 표시"
+            ||versions[2].Cells["변경메모"].Value.ToString()!=""||!versions[2].Cells["일시"].Value.ToString().StartsWith(Today))
+            throw new Exception("The version list did not show latest, submitted, dates, or the expected numbers.");
+        grid.CurrentCell=versions[1].Cells["버전"];
+        if(CanEditProjectFile()||CanEditProjectDocument())throw new Exception("A submitted version permits editing or deletion.");
+        bool uiLocked=false;
+        try{ManageFile(false,true);}catch(InputNotice notice){uiLocked=notice.Message==SubmittedVersionNotice;}
+        if(!uiLocked)throw new Exception("Submitted version deletion reached the confirmation dialog.");
+        foreach(string sql in new[]{"UPDATE ver SET memo='modified' WHERE id=","DELETE FROM ver WHERE id="}){
+            bool locked=false;
+            try{db.Run(sql+minor);}catch(Exception e){locked=e.Message.Contains("Submitted versions are locked");}
+            if(!locked)throw new Exception("Submitted version DB protection failed.");
+        }
+        if(!String.IsNullOrEmpty(output))CaptureDiary(this,output,"document-version-list.png");
+        projects.SelectedValue="0";
+        Console.WriteLine("Automatic major/minor numbers, optional notes, latest and submitted labels, and submitted file edit/delete protection passed.");
+    }
+
     internal void DisposeSmokeStore(){db.Dispose();}
 
     internal void VerifyRetiredReservationsAndZip(string loose){

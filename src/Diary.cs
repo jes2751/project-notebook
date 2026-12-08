@@ -10,7 +10,7 @@ using System.Windows.Forms;
 partial class Book {
     static string DiaryDay(DateTime date){return date.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);}
 
-    const int NotebookSchema = 11000;
+    const int NotebookSchema = 11200;
 
     void InitializeNotebook(bool existing){
         int schema=Convert.ToInt32(db.Run("PRAGMA user_version").Rows[0][0]);
@@ -19,7 +19,7 @@ partial class Book {
 
         string backup=existing?BackupBeforeUpgrade():null;
         // Read the retired column only while importing databases made before file reservations were removed.
-        var reservations=HasColumn("ver","ready")?db.Run(
+        var reservations=schema<11000&&HasColumn("ver","ready")?db.Run(
             "SELECT v.id,p.name AS project,d.name AS document,v.n,v.path FROM ver v "
             +"JOIN doc d ON d.id=v.d JOIN project p ON p.id=d.p WHERE COALESCE(v.ready,0)=0 ORDER BY p.name,d.name,v.n")
             :new DataTable();
@@ -37,6 +37,7 @@ partial class Book {
                 +"CREATE TABLE IF NOT EXISTS diary_bullet(id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL REFERENCES diary_group(id),position INTEGER NOT NULL,depth INTEGER NOT NULL DEFAULT 0,body TEXT NOT NULL,deleted INTEGER NOT NULL DEFAULT 0,work_id INTEGER UNIQUE REFERENCES item(id));"
                 +"CREATE INDEX IF NOT EXISTS diary_bullet_order ON diary_bullet(group_id,position);");
             EnsureColumn("diary_group","title","TEXT NOT NULL DEFAULT ''");
+            InitFileVersions();
             db.Run("PRAGMA user_version="+NotebookSchema);
         });
     }
