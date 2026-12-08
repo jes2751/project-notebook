@@ -155,6 +155,8 @@ partial class Book {
     void ManageFile(bool library,bool remove){
         var entry=library?RefRow():Version();
         string name=entry[library?"title":"name"].ToString(),doc=Store.Q(entry["d"].ToString());
+        if(!library&&(remove?entry["submitted_at"].ToString()!="":DocumentHasSubmission(entry["d"].ToString())))
+            throw new InputNotice(SubmittedVersionNotice);
         if(remove){
             string id=Store.Q(entry["id"].ToString());
             string versions=library?"ref_ver":"ver";
@@ -206,7 +208,8 @@ partial class Book {
         string joins=" FROM "+versions+" v JOIN "+docs+" d ON d.id=v.d"+(library?"":" JOIN project p ON p.id=d.p");
         string scope=library?"1=1":Filter("p.id");
         string label="COALESCE(d.archived_name,d."+nameColumn+")";
-        string selected=Pick("복원할 파일 버전",Options("SELECT v.id||' · '||"+(library?"":"p.name||' / '||")+label+"||' · '||printf('V%03d',v.n)"+joins+" WHERE v.archived=1 AND "+scope+" ORDER BY v.id DESC"));
+        string number=library?"printf('V%03d',v.n)":VersionNumberSql;
+        string selected=Pick("복원할 파일 버전",Options("SELECT v.id||' · '||"+(library?"":"p.name||' / '||")+label+"||' · '||"+number+joins+" WHERE v.archived=1 AND "+scope+" ORDER BY v.id DESC"));
         if(selected==null)return;
         string id=Store.Q(selected);
         var row=db.Run("SELECT d.id, d.archived_name,"+label+(library?"":",d.p")+joins+" WHERE v.id="+id).Rows[0];
@@ -331,4 +334,3 @@ partial class Book {
         }
     }
 }
-
