@@ -49,8 +49,12 @@ partial class Book {
 
     void ConfigureProjectYear(FlowLayoutPanel top){
         projectYears.Margin=new Padding(3,5,7,3);
+        var yearLabel=new Label{Text="연도",AutoSize=true,Padding=new Padding(0,5,0,0)};
+        int projectLabelIndex=top.Controls.GetChildIndex(projects)-1;
+        top.Controls.Add(yearLabel);
         top.Controls.Add(projectYears);
-        top.Controls.SetChildIndex(projectYears,top.Controls.GetChildIndex(projects));
+        top.Controls.SetChildIndex(yearLabel,projectLabelIndex);
+        top.Controls.SetChildIndex(projectYears,projectLabelIndex+1);
         projectYears.SelectedValueChanged+=(sender,args)=>{
             if(!refreshing)Guard(()=>{BindProjects(Project);RefreshView();});
         };
@@ -109,7 +113,7 @@ partial class Book {
         string saved=null;
         var answer=Ask(id==null?"프로젝트 추가":"프로젝트 수정",fields,values,apply:entry=>{
             saved=SaveProject(id,entry[fields[0]],entry[fields[1]],entry[fields[2]]);
-        });
+        },compactOwner:this);
         if(answer!=null)SelectSavedProject(saved);
     }
 

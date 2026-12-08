@@ -176,7 +176,10 @@ partial class Book {
     internal void VerifyProjectMetadata(){
         var current=DateTime.Today.Year.ToString();
         var previous=(DateTime.Today.Year-1).ToString();
-        string first=SaveProject(null," 위성 제어기 "," OBC-01 ",current);
+        string first=SaveProject(null," 위성 제어기 ","   OBC-01  ",current);
+        if(db.Run("SELECT project_code FROM project WHERE id="+Store.Q(first)).Rows[0][0].ToString()!="OBC-01")
+            throw new Exception("Adding a project stored whitespace around its code.");
+        ExpectProjectNotice(()=>SaveProject(null,"코드 공백 검증","  OBC-01   ",current),DuplicateProjectCode);
         ExpectProjectNotice(()=>SaveProject(null,"  위성 제어기  ","",previous),DuplicateProjectName);
         SaveProject(null,"Structure","",current);
         ExpectProjectNotice(()=>SaveProject(null," structure ","other",previous),DuplicateProjectName);
@@ -209,7 +212,19 @@ partial class Book {
                         throw new Exception("Project edit did not show saved name, code and editable year.");
                     inputs[0].Text="위성 제어기 개량";
                     inputs[1].Text=" OBC-02 ";
-                    if(!String.IsNullOrEmpty(output))CaptureDiary(form,output,"project-edit.png");
+                    if(form.Width>440||form.Height>310||form.WindowState!=FormWindowState.Normal)
+                        throw new Exception("The project editor opened larger than needed.");
+                    if(!String.IsNullOrEmpty(output)){
+                        SizePreview(this);
+                        using(var context=new Bitmap(1280,800))
+                        using(var popup=new Bitmap(form.Width,form.Height))
+                        using(var canvas=Graphics.FromImage(context)){
+                            DrawToBitmap(context,new Rectangle(Point.Empty,context.Size));
+                            form.DrawToBitmap(popup,new Rectangle(Point.Empty,popup.Size));
+                            canvas.DrawImageUnscaled(popup,(context.Width-popup.Width)/2,(context.Height-popup.Height)/2);
+                            context.Save(Path.Combine(output,"project-edit-compact.png"),ImageFormat.Png);
+                        }
+                    }
                     Descendants(form).OfType<Button>().Single(button=>button.Text=="확인").PerformClick();
                 }catch(Exception error){failure=error;form.Close();}
             };
@@ -217,6 +232,9 @@ partial class Book {
         }
         if(failure!=null)throw failure;
         string expected=current+" · OBC-02 · 위성 제어기 개량";
+        if(db.Run("SELECT project_code FROM project WHERE id="+Store.Q(first)).Rows[0][0].ToString()!="OBC-02")
+            throw new Exception("Editing a project stored whitespace around its code.");
+        ExpectProjectNotice(()=>SaveProject(null,"수정 후 코드 검증","  obc-02  ",current),DuplicateProjectCode);
         if(!opened||Project!=first||projects.Text!=expected)
             throw new Exception("Project edit did not update the label or retain the ID.");
         if(!ProjectYearChoices().Rows.Cast<DataRow>().Select(row=>row["name"].ToString()).SequenceEqual(
@@ -231,7 +249,12 @@ partial class Book {
             throw new Exception("Undated projects are grouped incorrectly.");
         projectYears.SelectedValue=current;
         projects.SelectedValue=first;
-        if(!String.IsNullOrEmpty(output))CaptureDiary(this,output,"project-year-filter.png");
+        int yearIndex=todayHeader.Controls.GetChildIndex(projectYears);
+        int projectIndex=todayHeader.Controls.GetChildIndex(projects);
+        if(todayHeader.Controls[yearIndex-1].Text!="연도"||todayHeader.Controls[projectIndex-1].Text!="프로젝트")
+            throw new Exception("Project filters lack their preceding labels.");
+        if(!String.IsNullOrEmpty(output))CaptureDiary(this,output,"project-year-labels.png");
+        Console.WriteLine("Compact project dialog, filter labels and trimmed code duplication passed.");
 
         var date=new DateTime(2026,10,14);
         string group=NewDiaryGroup(date,first,"센서 정렬 회의");
